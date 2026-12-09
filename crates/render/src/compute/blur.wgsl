@@ -47,7 +47,7 @@ fn blur(@builtin(global_invocation_id) id: vec3<u32>) {
             let a = texel_level(pyramid[index(s.level - 1u, 2u * along, across, channel)]);
             let b = texel_level(pyramid[index(s.level - 1u, 2u * along + 1u, across, channel)]);
             let average = unorm16[(a + b + 1u) >> 1u];
-            pyramid[index(s.level, along, across, channel)] = store_channel(average);
+            pyramid[index(s.level, along, across, channel)] = store_channel(average, s.maximum);
         } else {
             var tap = windows[along];
             let end = windows[along + 1u];
@@ -55,7 +55,7 @@ fn blur(@builtin(global_invocation_id) id: vec3<u32>) {
             for (tap += 5u; tap < end; tap += 5u) {
                 sum = fma(read_tap(tap, across, channel), bitcast<f32>(windows[tap + 4u]), sum);
             }
-            output_plane[index(0u, along, across, channel)] = store_channel(sum * s.scale);
+            output_plane[index(0u, along, across, channel)] = store_channel(sum * s.scale, s.maximum);
         }
     }
 }

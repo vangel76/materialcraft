@@ -182,3 +182,58 @@ fn scoped_publication_resolves_linked_graphs_and_images_using_the_granted_read_r
         }
     }
 }
+
+mod gpu_pixel_processor {
+    use super::*;
+
+    use materialcraft_engine::{
+        NodeLibrary, commands,
+        core::{OutputFormat, SizeMode},
+        formats::sbs::read_sbs,
+    };
+    use std::sync::Arc;
+
+    #[test]
+    #[ignore = "requires an admitted compute adapter; run with MATERIALCRAFT_COMPUTE=gpu"]
+    fn smart_auto_tile_edge_mask_matches_cpu_after_a_gpu_parameter_edit() {
+        let source = include_bytes!("../../../assets/sbs/smart_auto_tile.sbs");
+        let mut pkg = read_sbs(source, "smart_auto_tile.sbs", &|_| None).unwrap().pkg;
+        let graph = pkg.graphs.first_mut().unwrap();
+        // Isolate the actual procedural mask from the downstream graph that reads an input bitmap.
+        let id = graph.nodes.iter().find(|node| node.def == "pixel_processor" && graph.connections.iter().all(|edge| edge.to != node.id)).unwrap().id;
+        graph.retain_nodes(|node| node == id);
+        let base = &mut graph.node_mut(id).unwrap().base;
+        base.size_mode = SizeMode::Absolute;
+        base.size = [10, 9];
+        base.format = OutputFormat::U16;
+
+        let empty = Arc::new(NodeLibrary::default());
+        let mut cpu = Session::with_library(pkg.clone(), Arc::clone(&empty));
+        let mut gpu = Headless::new(Session::with_library(pkg, empty), Filesystem::Denied);
+        let mut previous: Option<Vec<f32>> = None;
+
+        for offset in [0.0, 0.1875] {
+            let parameters = json!({"id": "edge_cut_offset", "value": [offset, 0.0]});
+            commands::execute_request(&mut cpu, "graph.exposed.set", &parameters).unwrap();
+            gpu.command_run("graph.exposed.set", parameters).unwrap();
+
+            let reference = cpu.cook().image(id, 0).unwrap();
+            let reply = gpu.command_run("graph.cook", json!({})).unwrap();
+            let result = &reply["nodes"][0];
+            assert_eq!(result["backend"], "gpu", "{reply}");
+            assert_eq!(reply["gpuOperations"]["pixel_processor"], 1);
+            assert_eq!(reply["gpuTransfers"]["inputUploadBytes"], 0);
+            let got = gpu.session.cooked.image(id, 0).unwrap();
+
+            assert_eq!((got.width(), got.height()), (1024, 512));
+            assert!(got.integer_sampling());
+            assert_eq!(got.data(), reference.data());
+            assert_ne!(got.get_gray(0, 0, false), got.get_gray(1023, 0, false), "the mask has a visible edge");
+            if let Some(first) = previous.as_ref() {
+                assert_ne!(got.data(), first.as_slice(), "changing the offset must move the edge");
+            }
+
+            previous = Some(got.data().to_vec());
+        }
+    }
+}

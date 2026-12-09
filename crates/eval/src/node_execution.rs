@@ -449,7 +449,20 @@ pub(crate) async fn cook_node<'a>(
                 let drawing = if node.def == "fx_map" {
                     materialcraft_nodes::pattern::cook_with_image_dependencies(&context, &base_level_only, bound_image)
                 } else {
-                    materialcraft_nodes::function::pixel_processor_with_dependencies(&context)
+                    materialcraft_nodes::function::pixel_processor_with_executor(&context, options.blur_executor, options.cancel).map(
+                        |(image, reads_input, execution)| {
+                            if let Some(execution) = execution {
+                                if let Some(work) = options.device_work {
+                                    work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(&node.def, &execution);
+                                }
+                                if let Some(count) = options.gpu_progress {
+                                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                gpu = Some(Arc::new(execution));
+                            }
+                            (image, reads_input)
+                        },
+                    )
                 };
                 drawing.map(|(image, reads_input)| {
                     // A cached image carries dependencies read by its drawing program along with its pixels.

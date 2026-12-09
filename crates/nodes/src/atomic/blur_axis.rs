@@ -40,6 +40,17 @@ pub trait BlurExecutor: Send + Sync {
         None
     }
 
+    /// Evaluate a scalar, image-free pixel program at the cooked output size.
+    fn pixel_processor(
+        &self,
+        _shader: &crate::function::PixelShader,
+        _size: [u32; 2],
+        _format: OutputFormat,
+        _cancel: Option<&AtomicBool>,
+    ) -> Option<(Image, super::BlurExecution)> {
+        None
+    }
+
     /// Run connected same-grid filters with only their last result crossing back to the host
     fn gray_filters(&self, _inputs: &[&Image], _filters: &[super::GrayFilter], _cancel: Option<&AtomicBool>) -> Option<(Image, super::BlurExecution)> {
         None

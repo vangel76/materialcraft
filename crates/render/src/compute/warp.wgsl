@@ -57,5 +57,5 @@ fn blend_switch(@builtin(global_invocation_id) id: vec3<u32>) {
     // Inputs are normalized. Materialize the rounded foreground product before the background
     // multiply-add: FXC can otherwise contract the other product across a stored-code boundary.
     let foreground = max(0.0, source[index] * s.step_x);
-    result[index] = store_channel(fma(amount[index], 1.0 - s.step_x, foreground));
+    result[index] = store_channel(fma(amount[index], 1.0 - s.step_x, foreground), s.maximum);
 }

@@ -3,6 +3,7 @@ mod blur_device;
 mod blur_submission;
 mod blur_windows;
 mod filter_device_state;
+mod pixel_device;
 mod warp_device;
 mod window_buffer;
 
@@ -10,7 +11,10 @@ use blur_device::BlurDevice;
 use craft_texture::Image;
 use filter_device_state::FilterDeviceState;
 use materialcraft_core::OutputFormat;
-use materialcraft_nodes::atomic::{BlurAxis, BlurExecution, BlurExecutor, GrayFilter, WarpSampling};
+use materialcraft_nodes::{
+    atomic::{BlurAxis, BlurExecution, BlurExecutor, GrayFilter, WarpSampling},
+    function::PixelShader,
+};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -71,6 +75,18 @@ impl BlurExecutor for NativeFilters {
         self.run(pixels, pixels * 2, true, cancel, |device, cancelled| {
             device.filters(&[source, map], &[GrayFilter::DirectionalWarp { source: 0, map: 1, sampling }], map, cancelled)
         })
+    }
+
+    fn pixel_processor(&self, shader: &PixelShader, size: [u32; 2], format: OutputFormat, cancel: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {
+        let maximum = maximum_level(format)?;
+        let pixels = u64::from(size[0]) * u64::from(size[1]);
+        if !shader.grey || !shader.images.is_empty() || !size.iter().all(|side| side.is_power_of_two()) || pixels > (MAX_PLANE_BYTES / size_of::<f32>()) as u64
+        {
+            return None;
+        }
+
+        // Reuse the filter device and its existing warm/cold scheduling.
+        self.run(pixels, pixels, false, cancel, |device, cancelled| device.pixel_processor(shader, size, maximum, cancelled))
     }
 
     fn gray_filters(&self, inputs: &[&Image], filters: &[GrayFilter], cancel: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {

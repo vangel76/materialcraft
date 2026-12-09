@@ -1,6 +1,6 @@
-fn store_channel(value: f32) -> f32 {
+fn store_channel(value: f32, maximum: u32) -> f32 {
     let v = clamp(value, 0.0, 1.0);
-    if s.maximum == 255u {
+    if maximum == 255u {
         let fixed = u32(v * 4096.0);
         return unorm16[((fixed * 255u + 2047u) >> 12u) * 257u];
     }

@@ -1,6 +1,6 @@
 use super::{blur_submission::BlurSubmission, blur_windows::BlurWindows};
 use craft_gpu_device::{Opened, Preference, Request};
-use craft_texture::Image;
+use craft_texture::{Image, Kind};
 use materialcraft_nodes::atomic::{BlurAxis, BlurExecution};
 use std::sync::{Arc, Weak};
 use std::time::Instant;
@@ -46,6 +46,7 @@ pub(super) struct BlurDevice {
     pub(super) normalized: wgpu::Buffer,
     pub(super) warp_pipeline: Option<wgpu::ComputePipeline>,
     pub(super) switch_pipeline: Option<wgpu::ComputePipeline>,
+    pub(super) pixel_pipeline: Option<(String, wgpu::ComputePipeline)>,
     last: Option<(Weak<Vec<f32>>, wgpu::Buffer)>,
     warp_inputs: Vec<(Weak<Vec<f32>>, wgpu::Buffer)>,
 }
@@ -113,6 +114,7 @@ impl BlurDevice {
             normalized,
             warp_pipeline: None,
             switch_pipeline: None,
+            pixel_pipeline: None,
             last: None,
             warp_inputs: Vec::new(),
         })
@@ -121,7 +123,7 @@ impl BlurDevice {
     pub fn filter(&mut self, image: &Image, passes: &[BlurAxis], maximum: u32, cancelled: impl Fn() -> bool) -> Option<(Image, BlurExecution)> {
         let start = Instant::now();
         let job = self.submit(image, passes, maximum, &cancelled)?;
-        self.finish(job, start, image, cancelled)
+        self.finish(job, start, [image.width(), image.height()], image.kind(), cancelled)
     }
 
     pub(super) fn resident(&self, image: &Image) -> Option<&wgpu::Buffer> {
@@ -147,7 +149,14 @@ impl BlurDevice {
         }
     }
 
-    pub(super) fn finish(&mut self, job: BlurSubmission, start: Instant, grid: &Image, cancelled: impl Fn() -> bool) -> Option<(Image, BlurExecution)> {
+    pub(super) fn finish(
+        &mut self,
+        job: BlurSubmission,
+        start: Instant,
+        [width, height]: [u32; 2],
+        kind: Kind,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<(Image, BlurExecution)> {
         let mut stats = BlurExecution {
             adapter: self.name.clone(),
             dispatches: job.dispatches,
@@ -161,7 +170,7 @@ impl BlurDevice {
             device_pass_ms: None,
         };
         let submitted = job.submitted;
-        let (stored, buffer, device_pass_ms) = job.finish(&self.opened, grid.width(), grid.height(), grid.kind(), cancelled)?;
+        let (stored, buffer, device_pass_ms) = job.finish(&self.opened, width, height, kind, cancelled)?;
         self.last = Some((Arc::downgrade(stored.shared_data()), buffer));
         stats.device_pass_ms = device_pass_ms;
         stats.submit_to_host_ms = submitted.elapsed().as_secs_f64() * 1000.0;
