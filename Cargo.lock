@@ -1347,6 +1347,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-material-graph"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=b8c299587211efa43d6dc7891924670b997d75ed#b8c299587211efa43d6dc7891924670b997d75ed"
+dependencies = [
+ "libm",
+ "rayon",
+]
+
+[[package]]
 name = "craft-materialx"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=b8c299587211efa43d6dc7891924670b997d75ed#b8c299587211efa43d6dc7891924670b997d75ed"
@@ -4116,6 +4125,7 @@ name = "materialcraft-nodes"
 version = "0.5.0"
 dependencies = [
  "craft-font-catalog",
+ "craft-material-graph",
  "craft-texture",
  "half",
  "harfrust 0.13.3",
