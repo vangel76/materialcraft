@@ -194,7 +194,7 @@ mod gpu_pixel_processor {
     use std::sync::Arc;
 
     #[test]
-    #[ignore = "requires an admitted compute adapter; run with MATERIALCRAFT_COMPUTE=gpu"]
+    #[ignore = "requires a hardware compute adapter"]
     fn smart_auto_tile_edge_mask_matches_cpu_after_a_gpu_parameter_edit() {
         let source = include_bytes!("../../../assets/sbs/smart_auto_tile.sbs");
         let mut pkg = read_sbs(source, "smart_auto_tile.sbs", &|_| None).unwrap().pkg;
@@ -204,7 +204,7 @@ mod gpu_pixel_processor {
         graph.retain_nodes(|node| node == id);
         let base = &mut graph.node_mut(id).unwrap().base;
         base.size_mode = SizeMode::Absolute;
-        base.size = [10, 9];
+        base.size = [12, 11];
         base.format = OutputFormat::U16;
 
         let empty = Arc::new(NodeLibrary::default());
@@ -225,10 +225,10 @@ mod gpu_pixel_processor {
             assert_eq!(reply["gpuTransfers"]["inputUploadBytes"], 0);
             let got = gpu.session.cooked.image(id, 0).unwrap();
 
-            assert_eq!((got.width(), got.height()), (1024, 512));
+            assert_eq!((got.width(), got.height()), (4096, 2048));
             assert!(got.integer_sampling());
             assert_eq!(got.data(), reference.data());
-            assert_ne!(got.get_gray(0, 0, false), got.get_gray(1023, 0, false), "the mask has a visible edge");
+            assert_ne!(got.get_gray(0, 0, false), got.get_gray(4095, 0, false), "the mask has a visible edge");
             if let Some(first) = previous.as_ref() {
                 assert_ne!(got.data(), first.as_slice(), "changing the offset must move the edge");
             }

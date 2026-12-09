@@ -261,6 +261,9 @@ In `graph.cook` and `session.inspect`, each node reports `backend` as `cpu`, `gp
 The editor status bar shows that route for the selected node. While an updated result is pending,
 the selection reads “Awaiting result”. The graph progress shows completed GPU operations,
 including work in nested graphs. The last compute readout shows the graph total after completion.
+Pure scalar Pixel Processor programs that generate normalized grayscale images without input
+image sampling can use native GPU compute. The shared WGSL compiler binds the already resolved
+position-independent values as parameters. Unsupported programs continue through the CPU evaluator.
 The `gpuOperations` object in `graph.cook` counts completed GPU evaluations by node definition
 across the entire traversal, including nested graph instances. An unchanged cook can return an empty object.
 The `gpuDispatches` count includes each completed kernel in a multi-pass filter and counts a resident group once per kernel.
