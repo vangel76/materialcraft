@@ -18,13 +18,16 @@ impl Request {
         let s = &app.session;
         let previous = s.cooked.parent_size?;
         let size = s.graph().ok()?.parent_size_px();
-        let (id, port, old) = s.view2d_output()?;
         if previous == size || !app.ui.dock.is_visible(crate::docking::Panel::View2d) {
             return None;
         }
+        let (id, port) = s.view2d_target()?;
+        let result = s.cooked.nodes.get(&id)?;
+        let extent = |port: usize| result.outputs.get(port)?.image_info().map(|(size, _)| (port, size));
+        let (port, [old_width, old_height]) = extent(port).or_else(|| extent(0))?;
         let screen_side = (app.view2d.viewport_side? / 2).max(1);
-        let old_side = old.width().max(old.height());
-        let relative = s.cooked.nodes.get(&id)?.output_base(port)?.scales_with_parent;
+        let old_side = old_width.max(old_height);
+        let relative = result.output_base(port)?.scales_with_parent;
         let pixels = if relative {
             // A four-pixel source can be resized instantly, but it cannot describe the material
             if !(size[0] > previous[0] || size[1] > previous[1]) || size[0].max(size[1]) <= screen_side {
