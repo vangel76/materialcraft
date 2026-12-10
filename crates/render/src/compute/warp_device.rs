@@ -95,7 +95,9 @@ impl BlurDevice {
             let pipeline = pipeline.get_or_insert_with(|| {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Grayscale filters"),
-                    source: wgpu::ShaderSource::Wgsl(concat!(include_str!("warp.wgsl"), include_str!("normalized.wgsl")).into()),
+                    source: wgpu::ShaderSource::Wgsl(
+                        concat!(include_str!("warp.wgsl"), include_str!("normalized_address.wgsl"), include_str!("normalized.wgsl")).into(),
+                    ),
                 });
                 device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some(entry),

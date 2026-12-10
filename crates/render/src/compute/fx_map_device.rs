@@ -10,7 +10,7 @@ use wgpu::{BufferUsages as Usage, util::DeviceExt};
 use super::{blur_device::BlurDevice, blur_submission::BlurSubmission};
 
 impl BlurDevice {
-    pub(super) fn fx_map(&mut self, batch: &GpuRaster, maximum: u32, cancelled: &dyn Fn() -> bool) -> Option<(Image, BlurExecution)> {
+    pub(super) fn fx_map(&mut self, batch: &GpuRaster<'_>, maximum: u32, cancelled: &dyn Fn() -> bool) -> Option<(Image, BlurExecution)> {
         let start = Instant::now();
         let device = &self.opened.device;
         let [width, height] = batch.size;
@@ -18,16 +18,18 @@ impl BlurDevice {
         let plane_bytes = u64::from(width) * u64::from(height) * size_of::<f32>() as u64;
         let limits = device.limits();
         let binding_limit = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size);
+        let source_bytes = batch.source.map_or(0, |source| size_of_val(source.data()) as u64);
         let stamps = bytemuck::cast_slice(&batch.stamps);
         let bins = bytemuck::cast_slice(&batch.tiles);
-        if [plane_bytes, stamps.len() as u64, bins.len() as u64].into_iter().any(|bytes| bytes > binding_limit)
+        if [plane_bytes, stamps.len() as u64, bins.len() as u64, source_bytes].into_iter().any(|bytes| bytes > binding_limit)
             || groups.into_iter().any(|count| count > limits.max_compute_workgroups_per_dimension)
+            || limits.max_storage_buffers_per_shader_stage < 5
             || cancelled()
         {
             return None;
         }
         let pipeline = self.fx_map_pipeline.get_or_insert_with(|| {
-            let code = concat!(include_str!("fx_map.wgsl"), include_str!("normalized.wgsl"));
+            let code = concat!(include_str!("fx_map.wgsl"), include_str!("normalized_address.wgsl"), include_str!("normalized.wgsl"));
             let module = device
                 .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("FX-Map stamp rasterizer"), source: wgpu::ShaderSource::Wgsl(code.into()) });
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -43,7 +45,11 @@ impl BlurDevice {
             return None;
         }
         let populate = |label, contents, usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage });
-        let settings = populate("FX-Map settings", bytemuck::bytes_of(&[width, height, maximum, batch.background.to_bits()]), Usage::UNIFORM);
+        let (src_width, src_height) = batch.source.map_or((0, 0), |source| (source.width(), source.height()));
+        let tiling = u32::from(batch.tiling[0]) | (u32::from(batch.tiling[1]) << 1);
+        let resize_maximum = super::maximum_level(batch.resize_format)?;
+        let settings = [width, height, maximum, batch.background.to_bits(), src_width, src_height, tiling, resize_maximum];
+        let settings = populate("FX-Map settings", bytemuck::bytes_of(&settings), Usage::UNIFORM);
         let stamp_buffer = populate("FX-Map stamps", stamps, Usage::STORAGE);
         let tile_buffer = populate("FX-Map tiles", bins, Usage::STORAGE);
         let output = device.create_buffer(&wgpu::BufferDescriptor {
@@ -58,7 +64,11 @@ impl BlurDevice {
             usage: Usage::MAP_READ | Usage::COPY_DST,
             mapped_at_creation: false,
         });
-        let buffers = [&settings, &stamp_buffer, &tile_buffer, &output, &self.normalized];
+        let resident = batch.source.and_then(|source| self.resident(source));
+        let upload =
+            batch.source.filter(|_| resident.is_none()).map(|source| populate("FX-Map background", bytemuck::cast_slice(source.data()), Usage::STORAGE));
+        let source = resident.or(upload.as_ref()).unwrap_or(&self.normalized);
+        let buffers = [&settings, &stamp_buffer, &tile_buffer, &output, &self.normalized, source];
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("FX-Map bindings"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -81,8 +91,8 @@ impl BlurDevice {
             plane_bytes,
             submitted,
             dispatches: 1,
-            input_upload_bytes: (stamps.len() + bins.len() + 16) as u64,
-            reused_input_bytes: 0,
+            input_upload_bytes: (stamps.len() + bins.len() + 32) as u64 + if upload.is_some() { source_bytes } else { 0 },
+            reused_input_bytes: if resident.is_some() { source_bytes } else { 0 },
             window_uploads: 0,
             index,
             readback,

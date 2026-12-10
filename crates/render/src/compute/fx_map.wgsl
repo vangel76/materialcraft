@@ -3,6 +3,10 @@ struct Settings {
     height: u32,
     maximum: u32,
     background: f32,
+    src_width: u32,
+    src_height: u32,
+    tiling: u32,
+    resize_maximum: u32,
 }
 
 struct Stamp {
@@ -17,13 +21,39 @@ struct Stamp {
 @group(0) @binding(3) var<storage, read_write> output: array<f32>;
 @group(0) @binding(4) var<storage, read> unorm16: array<f32>;
 
+@group(0) @binding(5) var<storage, read> source: array<f32>;
+
+fn source_level(x: u32, y: u32) -> u32 {
+    let scaled = source[y * settings.src_width + x] * 65535.0;
+    let whole = u32(scaled);
+    return whole + u32(scaled - f32(whole) >= 0.5);
+}
+
+fn background(pixel: vec2<u32>) -> f32 {
+    if settings.src_width == 0u {
+        return settings.background;
+    }
+    if settings.src_width == settings.width && settings.src_height == settings.height {
+        return source[pixel.y * settings.src_width + pixel.x];
+    }
+    let uv = (vec2<f32>(pixel) + 0.5) / vec2<f32>(f32(settings.width), f32(settings.height));
+    let x = axis(uv.x, settings.src_width, (settings.tiling & 1u) != 0u);
+    let y = axis(uv.y, settings.src_height, (settings.tiling & 2u) != 0u);
+    let diagonal = (x.z * y.z + 128u) >> 8u;
+    let bottom = y.z - diagonal;
+    let sum = source_level(x.x, y.x) * (256u - x.z - bottom) + source_level(x.y, y.x) * (x.z - diagonal)
+        + source_level(x.x, y.y) * bottom + source_level(x.y, y.y) * diagonal;
+    let sampled = unorm16[(sum + 128u) >> 8u];
+    return store_channel(sampled, settings.resize_maximum);
+}
+
 @compute @workgroup_size(8, 8)
-fn cook_fx_map(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) workgroup: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+fn cook_fx_map(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group_id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     if id.x >= settings.width || id.y >= settings.height {
         return;
     }
-    let tile = workgroup.y * groups.x + workgroup.x;
-    var result = settings.background;
+    let tile = group_id.y * groups.x + group_id.x;
+    var result = background(id.xy);
     for (var i = bins[tile]; i < bins[tile + 1u]; i++) {
         let stamp = stamps[bins[i]];
         if any(id.xy < stamp.bounds.xy) || any(id.xy >= stamp.bounds.zw) {

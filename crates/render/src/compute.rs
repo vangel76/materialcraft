@@ -91,7 +91,7 @@ impl BlurExecutor for NativeFilters {
         self.run(pixels, pixels, false, cancel, |device, cancelled| device.pixel_processor(shader, size, maximum, cancelled))
     }
 
-    fn fx_map(&self, batch: &GpuRaster, format: OutputFormat, cancel: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {
+    fn fx_map(&self, batch: &GpuRaster<'_>, format: OutputFormat, cancel: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {
         let maximum = maximum_level(format)?;
         let pixels = u64::from(batch.size[0]) * u64::from(batch.size[1]);
         if batch.stamps.is_empty() || pixels > (MAX_PLANE_BYTES / size_of::<f32>()) as u64 {
@@ -99,9 +99,10 @@ impl BlurExecutor for NativeFilters {
         }
         // Tile coverage is a better dispatch estimate than output area for overlapping stamps
         let tiles = batch.size.map(|side| side.div_ceil(materialcraft_nodes::pattern::TILE_SIDE));
-        let visits = batch.tiles.len() as u64 - u64::from(tiles[0]) * u64::from(tiles[1]) - 1;
+        let visits = (batch.tiles.len() as u64).checked_sub(u64::from(tiles[0]) * u64::from(tiles[1]) + 1)?;
         let samples = visits * u64::from(materialcraft_nodes::pattern::TILE_SIDE.pow(2));
-        self.run(samples, samples, false, cancel, |device, cancelled| device.fx_map(batch, maximum, cancelled))
+        // The CPU visits each stamp separately; dense tiles amortize device setup at smaller sizes
+        self.run(samples, samples.saturating_mul(4), false, cancel, |device, cancelled| device.fx_map(batch, maximum, cancelled))
     }
 
     fn gray_filters(&self, inputs: &[&Image], filters: &[GrayFilter], cancel: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {

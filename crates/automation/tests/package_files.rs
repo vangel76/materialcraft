@@ -241,11 +241,21 @@ mod gpu_pixel_processor {
 #[test]
 #[ignore = "requires a hardware compute adapter"]
 fn clouds_2_draws_all_three_fx_maps_on_gpu() {
+    check_clouds_2_gpu("sbs://noise_clouds_2_v2.sbs", true);
+}
+
+#[test]
+#[ignore = "requires a hardware compute adapter"]
+fn legacy_clouds_2_draws_all_three_fx_maps_on_gpu() {
+    check_clouds_2_gpu("sbs://clouds_2.sbs", false);
+}
+
+fn check_clouds_2_gpu(path: &str, connected: bool) {
     use materialcraft_engine::{NodeLibrary, file_cmds};
     use std::sync::Arc;
 
     let mut cpu = Session::with_library(Package::new("Clouds 2"), Arc::new(NodeLibrary::default()));
-    file_cmds::open_file(&mut cpu, "sbs://clouds_2.sbs").unwrap();
+    file_cmds::open_file(&mut cpu, path).unwrap();
     cpu.graph_mut().unwrap().size = [12; 2];
     let ids: Vec<_> = cpu.graph().unwrap().nodes.iter().filter(|node| node.def == "fx_map" || node.def == "output").map(|node| node.id).collect();
     let mut gpu = Headless::new(Session::with_library(cpu.pkg.clone(), Arc::new(NodeLibrary::default())), Filesystem::Denied);
@@ -259,14 +269,28 @@ fn clouds_2_draws_all_three_fx_maps_on_gpu() {
         let start = std::time::Instant::now();
         let reply = gpu.command_run("graph.cook", json!({})).unwrap();
         let gpu_time = start.elapsed();
+        eprintln!("{path} seed {seed}: CPU {cpu_time:?}, GPU {gpu_time:?}, {reply}");
         assert_eq!(reply["gpuOperations"]["fx_map"], 3, "{reply}");
+        if connected {
+            assert!(reply["gpuTransfers"]["reusedInputBytes"].as_u64().unwrap() > 0, "{reply}");
+        }
         for id in &ids {
             let expected = cpu.cooked.image(*id, 0).unwrap();
             let actual = gpu.session.cooked.image(*id, 0).unwrap();
             assert_eq!(actual.data().len(), expected.data().len());
-            let maximum = actual.data().iter().zip(expected.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-            assert!(maximum <= 2.0 / 65535.0, "node {id:?}: max sample error {maximum}");
+            let code = |sample: f32| (sample * 65535.0).round() as u32;
+            let maximum = actual
+                .data()
+                .iter()
+                .zip(expected.data())
+                .map(|(&actual, &expected)| {
+                    assert!(actual.is_finite() && expected.is_finite());
+                    code(actual).abs_diff(code(expected))
+                })
+                .max()
+                .unwrap_or_default();
+            eprintln!("{id:?} maximum difference {maximum} U16 codes");
+            assert!(maximum <= 2, "node {id:?}: max sample error {maximum} U16 codes");
         }
-        eprintln!("Clouds 2 seed {seed}: CPU {cpu_time:?}, GPU {gpu_time:?}");
     }
 }

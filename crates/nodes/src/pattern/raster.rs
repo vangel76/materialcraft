@@ -7,7 +7,7 @@ use super::{
     bitmap, blend,
     coordinates::PixelPlanes,
     footprint::Footprint,
-    gpu_raster::RasterPlan,
+    gpu_raster::{GpuRaster, RasterPlan},
     pattern_stamp::{DrawRun, PatternStamp},
     region::Region,
     shape,
@@ -56,16 +56,44 @@ pub(super) fn render_gpu(
     executor: &dyn BlurExecutor,
     cancel: Option<&AtomicBool>,
 ) -> Option<(Image, BlurExecution)> {
-    if context.b("color_mode") || context.input(0).is_some() || !matches!(format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit) {
+    if context.b("color_mode")
+        || !matches!(format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit)
+        || groups.iter().all(DrawRun::is_empty)
+        || groups.iter().flat_map(DrawRun::draws).any(|(stamp, _)| stamp.pattern != 8)
+    {
         return None;
     }
+
+    let (width, height) = craft_texture::clamp_size(context.w, context.h);
+    if width.max(height) > 4096 || !width.is_power_of_two() || !height.is_power_of_two() {
+        return None;
+    }
+    let source = context.input(0);
+    let resize_format = if let Some(source) = source {
+        let source_size = (source.width(), source.height());
+        let source_format = context.input_formats.first().copied().unwrap_or(OutputFormat::U16);
+        // Fused input filtering uses the same normalized four taps as the CPU at a single resize level
+        if !source.is_gray()
+            || !source.integer_sampling()
+            || !source_size.0.is_power_of_two()
+            || !source_size.1.is_power_of_two()
+            || !matches!(source_format, OutputFormat::Inherit | OutputFormat::U8 | OutputFormat::U16)
+            || crate::texture_sampler::next_filter_size(source_size, (width, height)) != (width, height)
+        {
+            return None;
+        }
+        if source_format == OutputFormat::U8 && format == OutputFormat::U8 { OutputFormat::U8 } else { OutputFormat::U16 }
+    } else {
+        format
+    };
     let [red, green, blue, _] = context.v4("background");
     let background = flush_subnormal((red + green + blue) / 3.0);
     if !background.is_finite() {
         return None;
     }
-    let size = craft_texture::clamp_size(context.w, context.h);
-    let mut plan = RasterPlan::new([size.0, size.1], background, cancel);
+
+    let batch = GpuRaster { size: [width, height], background, source, resize_format, tiling: context.tiling_axes(), stamps: Vec::new(), tiles: Vec::new() };
+    let mut plan = RasterPlan::new(batch, cancel);
     let mut work = RasterWork::new(context.w, context.h);
     draw(context, groups, opacities, false, &[], false, &mut work, Some(&mut plan)).ok()?;
     let batch = plan.finish()?;
@@ -158,9 +186,7 @@ fn draw(
         ordered.sort_by_key(|(stamp, _)| draw_order(stamp));
     }
     for (stamp, selection) in traversal.chain(ordered) {
-        if let Some(plan) = &plan
-            && (stamp.pattern != 8 || plan.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)))
-        {
+        if plan.as_ref().and_then(|plan| plan.cancel).is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             return Err("unsupported device stamp".into());
         }
         if !stamp.center.iter().chain(&stamp.size).chain([&stamp.rotation, &stamp.variation]).all(|value| value.is_finite()) {
@@ -256,7 +282,7 @@ fn draw(
                 if let Some(plan) = &mut plan {
                     let planes = planes.as_ref().ok_or("unsupported device coordinates")?;
                     let tint = channel_tint[0];
-                    if !(0.0..=1.0).contains(&tint) {
+                    if !(-1.0..=1.0).contains(&tint) {
                         return Err("unsupported device tint".into());
                     }
                     plan.add([[left, right], [top, bottom]], planes, tint, stamp.blend == 0).ok_or("device stamp index overflowed")?;
