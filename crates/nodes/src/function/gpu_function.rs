@@ -242,12 +242,26 @@ fn expression(
         }
         ("swizzle1" | "swizzle2" | "swizzle3" | "swizzle4", []) => {
             let setting = value_type::integers(setting?).ok()?;
-            let text: String = setting.into_iter().take(lanes(kind)?).map(|i| "xyzw".chars().take(lanes(a.kind)?).nth(usize::try_from(i).ok()?)).collect::<Option<_>>()?;
-            (if a.kind == Float { if kind == Float { x } else { format!("vec{}f({x})", lanes(kind)?) } } else { format!("{x}.{text}") }, a.magnitude)
+            let width = lanes(kind)?;
+            let source_width = lanes(a.kind)?;
+            let components = setting.into_iter().take(width).map(|component| {
+                let component = usize::try_from(component).ok()?;
+                if component >= 4 {
+                    return None;
+                }
+                Some(if component >= source_width {
+                    "0.0".into()
+                } else if source_width == 1 {
+                    x.clone()
+                } else {
+                    format!("{x}.{}", "xyzw".chars().nth(component)?)
+                })
+            }).collect::<Option<Vec<_>>>()?;
+            let swizzle = if width == 1 { components.first()?.clone() } else { format!("vec{width}f({})", components.join(", ")) };
+            (swizzle, a.magnitude)
         }
-        ("vector2" | "vector3" | "vector4", _) if inputs.len() == lanes(kind)? && inputs.iter().all(|arg| arg.kind == Float) => {
-            let items = (0..inputs.len()).map(read).collect::<Option<Vec<_>>>()?;
-            (format!("vec{}f({})", inputs.len(), items.join(", ")), inputs.iter().map(|arg| arg.magnitude).fold(0.0, f32::max))
+        ("vector2" | "vector3" | "vector4", [b]) if lanes(a.kind)? + lanes(b.kind)? == lanes(kind)? => {
+            (format!("vec{}f({x}, {})", lanes(kind)?, read(1)?), a.magnitude.max(b.magnitude))
         }
         ("ifelse", [b, c]) if a.kind == Boolean && b.kind == kind && c.kind == kind => {
             (format!("select({}, {}, {x})", read(2)?, read(1)?), b.magnitude.max(c.magnitude))

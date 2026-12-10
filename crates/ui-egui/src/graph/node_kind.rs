@@ -152,8 +152,10 @@ impl MaterialKind {
             let result = crate::cook::display_node(app, id)?;
             let output = result.outputs.first()?;
             if let materialcraft_engine::eval::NodeOutput::DeviceValue(value) = output {
-                let ctx = ctx.clone();
-                value.request_host(move || ctx.request_repaint());
+                if app.graph.inspected_node == Some(id) {
+                    let ctx = ctx.clone();
+                    value.request_host(move || ctx.request_repaint());
+                }
                 return None;
             }
             if !super::node_style::shows_preview(&self.outs) {

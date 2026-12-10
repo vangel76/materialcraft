@@ -1,8 +1,4 @@
-use super::{
-    blur_device::{BlurDevice, WORKGROUP_SIDE},
-    material_device::function_buffer,
-    maximum_level,
-};
+use super::{blur_device::WORKGROUP_SIDE, material_device::function_plane, maximum_level};
 use craft_texture::Kind;
 use materialcraft_nodes::{
     atomic::{BlurExecution, MaterialPlane},
@@ -19,11 +15,16 @@ use wgpu::{BufferUsages as Usage, ErrorFilter};
 
 #[derive(Default)]
 pub(super) struct FunctionDevice {
+    device: Option<wgpu::Device>,
     pipelines: VecDeque<(String, usize, wgpu::ComputePipeline)>,
 }
 
 impl FunctionDevice {
     fn pipeline(&mut self, device: &wgpu::Device, shader: &GpuFunction, binding_count: usize) -> Option<wgpu::ComputePipeline> {
+        if self.device.as_ref() != Some(device) {
+            self.pipelines.clear();
+            self.device = Some(device.clone());
+        }
         if let Some(position) = self.pipelines.iter().position(|(source, count, _)| *count == binding_count && source == &shader.source) {
             let pipeline = self.pipelines.remove(position)?;
             let handle = pipeline.2.clone();
@@ -72,9 +73,7 @@ impl FunctionDevice {
         self.pipelines.push_back((shader.source.clone(), binding_count, pipeline.clone()));
         Some(pipeline)
     }
-}
 
-impl BlurDevice {
     pub(super) fn gpu_function(
         &mut self,
         shader: &GpuFunction,
@@ -83,11 +82,12 @@ impl BlurDevice {
         cancelled: &dyn Fn() -> bool,
     ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         let start = Instant::now();
-        let device = &self.opened.device;
+        let plane = function_plane(*inputs.first()?, shader.bindings.first()?)?;
+        let device = &plane.device;
         let limits = device.limits();
         let binding_count = 3 + inputs.len();
         if cancelled()
-            || self.opened.health.fault().is_some()
+            || plane.health.fault().is_some()
             || binding_count > limits.max_storage_buffers_per_shader_stage.min(limits.max_bindings_per_bind_group) as usize
             || inputs.len() != shader.bindings.len()
         {
@@ -118,9 +118,12 @@ impl BlurDevice {
         let input_buffers = inputs
             .iter()
             .zip(&shader.bindings)
-            .map(|(&input, binding)| function_buffer(input, binding, device).filter(|buffer| buffer.size() <= limit))
+            .map(|(&input, binding)| {
+                let input = function_plane(input, binding)?;
+                (&input.device == device && input.health.fault().is_none() && input.buffer.size() <= limit).then_some(&input.buffer)
+            })
             .collect::<Option<Vec<_>>>()?;
-        let pipeline = self.function_device.pipeline(device, shader, binding_count)?;
+        let pipeline = self.pipeline(device, shader, binding_count)?;
         let output = scoped(device, || {
             let mut parameters = Vec::with_capacity(shader.uniforms.len() + 1);
             parameters.push([width as f32, height as f32, maximum as f32, kind.map_or(0, Kind::channels) as f32]);
@@ -140,7 +143,7 @@ impl BlurDevice {
                 usage: Usage::STORAGE | Usage::COPY_SRC,
                 mapped_at_creation: false,
             });
-            let entries: Vec<_> = [&settings, &output, &self.normalized]
+            let entries: Vec<_> = [&settings, &output, &plane.normalized]
                 .into_iter()
                 .chain(input_buffers.iter().copied())
                 .enumerate()
@@ -158,16 +161,17 @@ impl BlurDevice {
                 pass.set_bind_group(0, &bindings, &[]);
                 pass.dispatch_workgroups(groups[0], groups[1], 1);
             }
-            if cancelled() || self.opened.health.fault().is_some() {
+            if cancelled() || plane.health.fault().is_some() {
                 return None;
             }
 
-            self.opened.queue.submit([encoder.finish()]);
+            plane.queue.submit([encoder.finish()]);
             Some(output)
         })?;
 
+        let adapter = device.adapter_info();
         let stats = BlurExecution {
-            adapter: self.name.clone(),
+            adapter: format!("{:?} / {}", adapter.backend, adapter.name),
             dispatches: 1,
             input_upload_bytes: parameter_bytes,
             reused_input_bytes: input_buffers.iter().map(|buffer| buffer.size()).sum(),
@@ -178,7 +182,7 @@ impl BlurDevice {
             submit_to_host_ms: 0.0,
             device_pass_ms: None,
         };
-        Some((self.function_output(output, size, kind), stats))
+        Some((plane.function_output(output, size, kind), stats))
     }
 }
 

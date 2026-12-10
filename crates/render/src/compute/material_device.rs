@@ -25,11 +25,12 @@ pub(super) struct MaterialDevice {
     uploads: Vec<(ImageBacking, wgpu::Buffer)>,
 }
 
-struct BufferPlane {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    health: DeviceHealth,
-    buffer: wgpu::Buffer,
+pub(super) struct BufferPlane {
+    pub(super) device: wgpu::Device,
+    pub(super) queue: wgpu::Queue,
+    pub(super) health: DeviceHealth,
+    pub(super) normalized: wgpu::Buffer,
+    pub(super) buffer: wgpu::Buffer,
     size: [u32; 2],
     kind: Kind,
     thumbnail: Arc<OnceLock<wgpu::ComputePipeline>>,
@@ -64,12 +65,11 @@ impl MaterialPlane for ValueBuffer {
 }
 
 /// Buffer storage and encoding must match the generated function's binding.
-pub(super) fn function_buffer<'a>(plane: &'a dyn MaterialPlane, binding: &GpuFunctionBinding, device: &wgpu::Device) -> Option<&'a wgpu::Buffer> {
-    let plane = match binding {
-        GpuFunctionBinding::Image(_) => plane.as_any().downcast_ref::<BufferPlane>()?,
-        GpuFunctionBinding::Value(_) => &plane.as_any().downcast_ref::<ValueBuffer>()?.0,
-    };
-    (&plane.device == device && plane.health.fault().is_none()).then_some(&plane.buffer)
+pub(super) fn function_plane<'a>(plane: &'a dyn MaterialPlane, binding: &GpuFunctionBinding) -> Option<&'a BufferPlane> {
+    match binding {
+        GpuFunctionBinding::Image(_) => plane.as_any().downcast_ref::<BufferPlane>(),
+        GpuFunctionBinding::Value(_) => plane.as_any().downcast_ref::<ValueBuffer>().map(|value| &value.0),
+    }
 }
 
 impl MaterialPlane for BufferPlane {
@@ -179,6 +179,23 @@ impl MaterialPlane for BufferPlane {
 }
 
 impl BufferPlane {
+    pub(super) fn function_output(&self, buffer: wgpu::Buffer, size: [u32; 2], kind: Option<Kind>) -> Arc<dyn MaterialPlane> {
+        let plane = BufferPlane {
+            buffer,
+            normalized: self.normalized.clone(),
+            size,
+            kind: kind.unwrap_or(Kind::Color),
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            health: self.health.clone(),
+            thumbnail: Arc::clone(&self.thumbnail),
+        };
+        match kind {
+            Some(_) => Arc::new(plane),
+            None => Arc::new(ValueBuffer(plane)),
+        }
+    }
+
     fn read<T>(&self, mut encoder: wgpu::CommandEncoder, source: &wgpu::Buffer, decode: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
         if self.health.fault().is_some() {
             return None;
@@ -288,22 +305,6 @@ fn buffer(device: &wgpu::Device, label: &'static str, size: u64, usage: Usage) -
 }
 
 impl BlurDevice {
-    pub(super) fn function_output(&self, buffer: wgpu::Buffer, size: [u32; 2], kind: Option<Kind>) -> Arc<dyn MaterialPlane> {
-        let plane = BufferPlane {
-            buffer,
-            size,
-            kind: kind.unwrap_or(Kind::Color),
-            device: self.opened.device.clone(),
-            queue: self.opened.queue.clone(),
-            health: self.opened.health.clone(),
-            thumbnail: Arc::clone(&self.material_thumbnail),
-        };
-        match kind {
-            Some(_) => Arc::new(plane),
-            None => Arc::new(ValueBuffer(plane)),
-        }
-    }
-
     pub(super) fn material(
         &mut self,
         pass: &MaterialPass,
@@ -335,6 +336,7 @@ impl BlurDevice {
             };
             let output = BufferPlane {
                 buffer: job.output,
+                normalized: plane.normalized.clone(),
                 size,
                 kind,
                 device: plane.device.clone(),
@@ -422,6 +424,7 @@ impl BlurDevice {
             queue: self.opened.queue.clone(),
             health: self.opened.health.clone(),
             buffer: output,
+            normalized: self.normalized.clone(),
             size,
             kind,
             thumbnail: Arc::clone(&self.material_thumbnail),

@@ -95,7 +95,11 @@ pub(crate) async fn cook_node<'a>(
                     expected.default_value()
                 }
                 Some(output) => {
-                    if let Some(value) = output.as_value().filter(|value| materialcraft_core::ValueType::of(value) == Some(expected)) {
+                    let value = output.as_value();
+                    if let NodeOutput::DeviceValue(device) = output {
+                        record_readback(device.take_readback_bytes(), options);
+                    }
+                    if let Some(value) = value.filter(|value| materialcraft_core::ValueType::of(value) == Some(expected)) {
                         value.clone()
                     } else {
                         input_error = Some(format!("input '{}' requires {}", port.id, expected.label()));
@@ -481,8 +485,10 @@ pub(crate) async fn cook_node<'a>(
         bindings
     } else {
         host_variables = bindings.values.clone();
-        for (name, value) in resident_values {
-            let Some(value) = value.host() else { return fail(format!("input {name} could not be read"), key) };
+        for (name, device) in resident_values {
+            let value = device.host();
+            record_readback(device.take_readback_bytes(), options);
+            let Some(value) = value else { return fail(format!("input {name} could not be read"), key) };
             host_variables.insert(name.to_owned(), value.clone());
         }
         BoundVariables { values: &host_variables, ..bindings }

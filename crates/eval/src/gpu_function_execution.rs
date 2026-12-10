@@ -54,15 +54,16 @@ pub(crate) fn cook_gpu_function(
     let output = if value_processor { GpuFunctionOutput::Value } else { GpuFunctionOutput::Image { size, kind, format: base.format } };
     let (plane, execution) = executor.gpu_function(&shader, &bindings, output, options.cancel)?;
 
-    let sources = inputs.iter().zip(image_outputs).map(|(input, output)| match input {
-        Some(MaterialInput::Host(image)) => Some(NodeOutput::Image((*image).clone())),
-        Some(MaterialInput::Device(_)) => output.cloned(),
-        None => None,
+    let sources = image_outputs.iter().enumerate().map(|(index, output)| {
+        shader.bindings.contains(&GpuFunctionBinding::Image(index)).then(|| output.cloned()).flatten()
     }).collect::<Vec<_>>();
     let parameters = parameters.clone();
     let mut host_variables = variables.graph_values().clone();
     let fixed = variables.literal_inputs().to_vec();
-    let host_resident = resident.iter().map(|(&name, value)| (name.to_owned(), Arc::clone(value))).collect::<Vec<_>>();
+    let host_resident = shader.bindings.iter().filter_map(|input| match input {
+        GpuFunctionBinding::Value(name) => Some((name.clone(), Arc::clone(resident.get(name.as_str())?))),
+        _ => None,
+    }).collect::<Vec<_>>();
     let formats = formats.to_vec();
     let resolve_variables = move || {
         for (name, value) in host_resident {

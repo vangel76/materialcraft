@@ -17,12 +17,13 @@ pub struct DeviceValue {
     pub(crate) plane: Arc<dyn MaterialPlane>,
     host: OnceLock<Option<Value>>,
     pending: AtomicBool,
+    readback_unreported: AtomicBool,
     fallback: Mutex<Option<HostFallback>>,
 }
 
 impl DeviceValue {
     pub(crate) fn new(kind: ValueType, magnitude: f32, plane: Arc<dyn MaterialPlane>, fallback: impl FnOnce() -> Option<Value> + Send + 'static) -> Self {
-        Self { kind, magnitude, plane, host: OnceLock::new(), pending: AtomicBool::new(false), fallback: Mutex::new(Some(Box::new(fallback))) }
+        Self { kind, magnitude, plane, host: OnceLock::new(), pending: AtomicBool::new(false), readback_unreported: AtomicBool::new(false), fallback: Mutex::new(Some(Box::new(fallback))) }
     }
 
     pub(crate) fn host(&self) -> Option<&Value> {
@@ -35,8 +36,17 @@ impl DeviceValue {
                 _ => return None,
             };
             let fallback = self.fallback.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-            self.plane.read_value().and_then(|value| value_type::float_value(&value[..count]).ok()).or_else(|| fallback.and_then(|retry| retry()))
+            if let Some(value) = self.plane.read_value() {
+                self.readback_unreported.store(true, Ordering::Release);
+                value_type::float_value(&value[..count]).ok().or_else(|| fallback.and_then(|retry| retry()))
+            } else {
+                fallback.and_then(|retry| retry())
+            }
         }).as_ref()
+    }
+
+    pub(crate) fn take_readback_bytes(&self) -> u64 {
+        if self.readback_unreported.swap(false, Ordering::AcqRel) { self.plane.bytes() } else { 0 }
     }
 
     pub fn ready_host(&self) -> Option<&Value> {
