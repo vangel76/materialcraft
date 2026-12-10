@@ -254,7 +254,7 @@ fn normalized_filters_match_every_stored_channel_and_recover_after_device_loss()
 
     {
         let mut slot = executor.device.lock().unwrap();
-        let (device, _) = slot.acquire(true, false).unwrap();
+        let (device, _) = slot.acquire(true, false, None).unwrap();
         device.opened.health.mark(craft_gpu_device::Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()));
     }
     assert!(executor.execute(&input, &passes, OutputFormat::U16, None).is_none());
@@ -285,7 +285,7 @@ fn repeated_post_submission_cancellation_recovers_the_same_pixels() {
     checkpoint("warm");
     {
         let mut slot = executor.device.lock().unwrap();
-        let (device, _) = slot.acquire(true, false).unwrap();
+        let (device, _) = slot.acquire(true, false, None).unwrap();
         for attempt in 1..=8 {
             let start = Instant::now();
             let job = device.submit(&input, &passes, 65535, || false).unwrap();
@@ -293,7 +293,7 @@ fn repeated_post_submission_cancellation_recovers_the_same_pixels() {
             if attempt == 1 {
                 checkpoint("submitted");
             }
-            assert!(device.finish(job, start, &input, || true).is_none());
+            assert!(device.finish(job, start, [input.width(), input.height()], input.kind(), || true).is_none());
             if attempt == 1 {
                 checkpoint("drained-one");
             }

@@ -166,7 +166,7 @@ pub fn compile_gpu_function(
             let settings = op.value.as_ref().map(value_type::integers).transpose().ok()?.unwrap_or([0; 4]);
             let image = usize::try_from(settings[0]).ok()?;
             let (size, image_kind) = images.get(image).copied().flatten()?;
-            if !size.iter().all(u32::is_power_of_two) {
+            if !size.into_iter().all(u32::is_power_of_two) {
                 return None;
             }
             let slot = shader.image(image, size, image_kind)?;
