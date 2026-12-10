@@ -1,4 +1,4 @@
-use craft_gpu_device::Opened;
+use super::blur_device::FilterGpu;
 use craft_texture::{Image, Kind, Limits};
 use std::{sync::mpsc, time::Duration};
 
@@ -17,7 +17,7 @@ pub(super) struct BlurSubmission {
 }
 
 impl BlurSubmission {
-    pub fn finish(self, device: &Opened, width: u32, height: u32, kind: Kind, cancelled: impl Fn() -> bool) -> Option<(Image, wgpu::Buffer, Option<f64>)> {
+    pub fn finish(self, device: &FilterGpu, width: u32, height: u32, kind: Kind, cancelled: impl Fn() -> bool) -> Option<(Image, wgpu::Buffer, Option<f64>)> {
         if device.health.fault().is_some() {
             return None;
         }

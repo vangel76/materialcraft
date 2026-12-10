@@ -12,7 +12,7 @@ use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
 use egui::{ColorImage, Rect, TextureOptions, vec2};
-use materialcraft_engine::View3d;
+use materialcraft_engine::{View3d, eval::NodeOutput, image::Image};
 use materialcraft_render::{Lighting, Maps, Scene, Settings};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,7 +39,7 @@ fn move_cost(level: usize) -> f32 {
 
 /// The level (an index of [`MOVE_LEVELS`]) for the next moving frame, given the level of the last
 /// one and how long it took: lower when over budget, higher when the next level would fit
-fn next_move_level(level: usize, ms: f32) -> usize {
+pub(super) fn next_move_level(level: usize, ms: f32) -> usize {
     let level = level.min(MOVE_LEVELS.len() - 1);
     if ms > MOVE_BUDGET_MS {
         return level.saturating_sub(1);
@@ -109,7 +109,7 @@ fn fitted_frame_area(rect: Rect, (width, height): (u32, u32)) -> Rect {
 pub(super) fn shown_rect(app: &MaterialCraftApp, rect: Rect) -> Rect {
     let view = shown_view(app);
     if fixed_resolution(view) {
-        app.view3d.shown.as_ref().map_or_else(|| frame_area(view, rect), |(width, height, _)| fitted_frame_area(rect, (*width, *height)))
+        app.view3d.shown_size().map_or_else(|| frame_area(view, rect), |size| fitted_frame_area(rect, size))
     } else {
         frame_rect(rect, app.view3d.tex_size)
     }
@@ -150,7 +150,7 @@ fn content_key(app: &MaterialCraftApp, size: (u32, u32), pixels: (u32, u32), rel
     let mut hasher = DefaultHasher::new();
     (size, pixels, app.session.custom_mesh.as_ref().map(|(name, _)| (name, app.session.custom_mesh_generation)), relief_shown).hash(&mut hasher);
     serde_json::to_string(&rendered_part(&app.session.rendered_view3d())).unwrap_or_default().hash(&mut hasher);
-    app.session.material_key().hash(&mut hasher);
+    (app.session.document_id, app.session.material_key(), app.viewport_gpu_available()).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -167,6 +167,8 @@ pub(super) fn render(app: &mut MaterialCraftApp, ctx: &egui::Context, rect: Rect
     let relief_shown = update_relief(app, ctx);
     let key = content_key(app, size, frame_pixels(&app.session.view3d, rect, ctx.pixels_per_point()), relief_shown);
     collect(app, ctx, key);
+    #[cfg(not(target_arch = "wasm32"))]
+    super::gpu::GpuView::collect(app, key, moving);
     if app.view3d.key == Some((key, true)) || (moving && app.view3d.key == Some((key, false))) {
         return;
     }
@@ -176,7 +178,12 @@ pub(super) fn render(app: &mut MaterialCraftApp, ctx: &egui::Context, rect: Rect
         let level = app.view3d.move_level.min(MOVE_LEVELS.len() - 1);
         let (scale, rays) = MOVE_LEVELS[level];
         let pixels = moving_pixels(&app.session.view3d, rect, ctx.pixels_per_point(), scale);
-        if let Some(frame) = render_now(app, pixels, rays, false) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if start_gpu(app, ctx, pixels, rays, key, size, false) {
+            ctx.request_repaint_after(Duration::from_secs_f64(SETTLE));
+            return;
+        }
+        if let Some(frame) = render_now(app, ctx, pixels, rays, false) {
             app.view3d.move_level = next_move_level(level, frame.milliseconds);
             show_frame(app, ctx, frame, key, false, size);
         }
@@ -195,6 +202,14 @@ pub(super) fn render(app: &mut MaterialCraftApp, ctx: &egui::Context, rect: Rect
         return;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let pixels = frame_pixels(&app.session.view3d, rect, ctx.pixels_per_point());
+        let samples = resting_samples(&app.session.view3d);
+        if start_gpu(app, ctx, pixels, samples, key, size, true) {
+            return;
+        }
+    }
     start_full(app, ctx, rect, key, size);
 }
 
@@ -236,19 +251,24 @@ pub(super) fn base_scene(app: &mut MaterialCraftApp) -> (String, Arc<Scene>) {
 }
 
 /// What the displaced scene depends on (scene, height output cook, relief settings, normal map); `None` when nothing is raised.
+#[cfg(test)]
 fn relief_key(app: &MaterialCraftApp, scene_key: &str, maps: &Maps) -> Option<u64> {
+    relief_key_for_maps(app, scene_key, maps.height.is_some(), maps.normal.is_some())
+}
+
+fn relief_key_for_maps(app: &MaterialCraftApp, scene_key: &str, has_height: bool, has_normal: bool) -> Option<u64> {
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     let view = &app.session.rendered_view3d();
     let relief = materialcraft_render::relief_of(view)?;
-    if maps.height.is_none() || relief.depth <= 0.0 {
+    if !has_height || relief.depth <= 0.0 {
         return None;
     }
 
     let sources = app.session.material_preview.sources(&app.session.pkg);
     let height_source = sources.get(&materialcraft_engine::core::MaterialChannel::Height)?;
     let height_cook = app.session.material_source_key(height_source);
-    let shaded_by_normal_map = maps.normal.is_some() && view.uses("geometryNormal");
+    let shaded_by_normal_map = has_normal && view.uses("geometryNormal");
     let [repeats_u, repeats_v] = materialcraft_render::uv_repeats(view);
 
     let mut hasher = DefaultHasher::new();
@@ -262,8 +282,10 @@ fn relief_key(app: &MaterialCraftApp, scene_key: &str, maps: &Maps) -> Option<u6
 /// Collect a finished relief build or start a missing one; returns the key of the displaced scene shown (`None` = plain mesh).
 fn update_relief(app: &mut MaterialCraftApp, ctx: &egui::Context) -> Option<u64> {
     let (scene_key, base) = base_scene(app);
-    let maps = Maps::from_usages(app.session.material_maps());
-    let wanted = relief_key(app, &scene_key, &maps);
+    let outputs = app.session.material_outputs();
+    let height = outputs.iter().find(|(usage, _)| *usage == "height").map(|(_, output)| *output);
+    let has_normal = outputs.iter().any(|(usage, _)| *usage == "normal");
+    let wanted = relief_key_for_maps(app, &scene_key, height.is_some(), has_normal);
 
     // The plain scene shows while a different relief builds, so the old mesh can be released
     if app.view3d.displaced.as_ref().is_some_and(|(key, _)| Some(*key) != wanted) {
@@ -286,20 +308,24 @@ fn update_relief(app: &mut MaterialCraftApp, ctx: &egui::Context) -> Option<u64>
     }
 
     if app.view3d.relief_job.is_none() {
+        let height = height?;
+        request_host(height, ctx);
+        let height = height.ready_image()?.clone();
         let view = app.session.rendered_view3d();
-        start_relief(app, ctx, wanted, base, maps, view);
+        start_relief(app, ctx, wanted, base, height, has_normal, view);
     }
     None
 }
 
 /// Build the displaced scene on a worker thread.
 #[cfg(not(target_arch = "wasm32"))]
-fn start_relief(app: &mut MaterialCraftApp, ctx: &egui::Context, key: u64, base: Arc<Scene>, maps: Maps, view: View3d) {
+fn start_relief(app: &mut MaterialCraftApp, ctx: &egui::Context, key: u64, base: Arc<Scene>, height: Image, has_normal: bool, view: View3d) {
     let (tx, rx) = std::sync::mpsc::channel();
     let (repaint, viewport) = (ctx.clone(), ctx.viewport_id());
-    let (thread_base, thread_maps, thread_view) = (base.clone(), maps.clone(), view.clone());
+    let (thread_base, thread_height, thread_view) = (base.clone(), height.clone(), view.clone());
     let spawned = std::thread::Builder::new().name("materialcraft-relief".into()).spawn(move || {
-        let _ = tx.send(materialcraft_render::raised(&thread_base, &thread_maps, &thread_view, relief_triangles(&thread_view)).map(Arc::new));
+        let _ =
+            tx.send(materialcraft_render::raised_height(&thread_base, &thread_height, has_normal, &thread_view, relief_triangles(&thread_view)).map(Arc::new));
         repaint.request_repaint_of(viewport);
     });
 
@@ -307,22 +333,23 @@ fn start_relief(app: &mut MaterialCraftApp, ctx: &egui::Context, key: u64, base:
         Ok(_) => app.view3d.relief_job = Some(ReliefJob { key, rx }),
         Err(error) => {
             log::warn!("could not start a 3D view relief thread ({error}); building it here");
-            app.view3d.displaced = materialcraft_render::raised(&base, &maps, &view, relief_triangles(&view)).map(|scene| (key, Arc::new(scene)));
+            app.view3d.displaced =
+                materialcraft_render::raised_height(&base, &height, has_normal, &view, relief_triangles(&view)).map(|scene| (key, Arc::new(scene)));
         }
     }
 }
 
 /// The browser has no threads: the displaced scene builds here (the page pauses).
 #[cfg(target_arch = "wasm32")]
-fn start_relief(app: &mut MaterialCraftApp, _ctx: &egui::Context, key: u64, base: Arc<Scene>, maps: Maps, view: View3d) {
-    app.view3d.displaced = materialcraft_render::raised(&base, &maps, &view, relief_triangles(&view)).map(|scene| (key, Arc::new(scene)));
+fn start_relief(app: &mut MaterialCraftApp, _ctx: &egui::Context, key: u64, base: Arc<Scene>, height: Image, has_normal: bool, view: View3d) {
+    app.view3d.displaced = materialcraft_render::raised_height(&base, &height, has_normal, &view, relief_triangles(&view)).map(|scene| (key, Arc::new(scene)));
 }
 
 /// The geometry to render next: current relief when available, otherwise the base mesh
 fn requested_scene(app: &mut MaterialCraftApp) -> Arc<Scene> {
     let (scene_key, base) = base_scene(app);
-    let maps = Maps::from_usages(app.session.material_maps());
-    let wanted = relief_key(app, &scene_key, &maps);
+    let outputs = app.session.material_outputs();
+    let wanted = relief_key_for_maps(app, &scene_key, outputs.iter().any(|(usage, _)| *usage == "height"), outputs.iter().any(|(usage, _)| *usage == "normal"));
 
     match &app.view3d.displaced {
         Some((key, displaced)) if Some(*key) == wanted => displaced.clone(),
@@ -347,9 +374,8 @@ pub(super) fn shown_label(app: &MaterialCraftApp) -> String {
     app.view3d.shown_scene.as_ref().map_or_else(|| super::scene_label(app), |frame| frame.label.clone())
 }
 
-/// The scene, lighting, maps and settings of the current view. A frame drawn while the camera
-/// moves (`resting` false) leaves out the ambient occlusion rays
-fn inputs(app: &mut MaterialCraftApp, supersample: u32, resting: bool) -> Option<(FrameScene, Arc<Lighting>, Maps, Settings)> {
+/// The scene, lighting and settings of the current view.
+fn scene_inputs(app: &mut MaterialCraftApp, supersample: u32, resting: bool) -> Option<(FrameScene, Arc<Lighting>, Settings)> {
     let scene = requested_scene(app);
     let view = app.session.rendered_view3d();
     if app.view3d.light.as_ref().is_none_or(|light| light.name != view.environment) {
@@ -360,9 +386,64 @@ fn inputs(app: &mut MaterialCraftApp, supersample: u32, resting: bool) -> Option
     if !resting {
         settings.ao_rays = 0;
     }
-    let maps = Maps::from_usages(app.session.material_maps());
     let light = app.view3d.light.clone()?;
-    Some((FrameScene { scene, view, label: super::scene_label(app) }, light, maps, settings))
+    Some((FrameScene { scene, view, label: super::scene_label(app) }, light, settings))
+}
+
+fn request_host(output: &NodeOutput, ctx: &egui::Context) -> bool {
+    if let NodeOutput::Device(image) = output
+        && image.host_pending()
+    {
+        let (ctx, viewport) = (ctx.clone(), ctx.viewport_id());
+        image.request_host(move || ctx.request_repaint_of(viewport));
+        return false;
+    }
+    true
+}
+
+/// The CPU renderer requests host copies without waiting for any GPU queue on the UI thread.
+fn inputs(app: &mut MaterialCraftApp, ctx: &egui::Context, supersample: u32, resting: bool) -> Option<(FrameScene, Arc<Lighting>, Maps, Settings)> {
+    let (scene, light, settings) = scene_inputs(app, supersample, resting)?;
+    let outputs = app.session.material_outputs();
+    let mut ready = true;
+    for (_, output) in &outputs {
+        ready &= request_host(output, ctx);
+    }
+    if !ready {
+        return None;
+    }
+    let maps = Maps::from_usages(outputs.into_iter().filter_map(|(usage, output)| Some((usage, output.ready_image()?))));
+    Some((scene, light, maps, settings))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_gpu(app: &mut MaterialCraftApp, ctx: &egui::Context, pixels: (u32, u32), samples: u32, key: u64, area: (u32, u32), full: bool) -> bool {
+    if !app.viewport_gpu_available() || !app.view3d.gpu.as_ref().is_some_and(|gpu| gpu.can_draw(key)) {
+        return false;
+    }
+    let Some((scene, light, settings)) = scene_inputs(app, samples, full) else { return false };
+    if !materialcraft_render::gpu_viewport::GpuViewport::supports(&settings) {
+        return false;
+    }
+
+    let outputs = app.session.material_outputs();
+    let usages = ["baseColor", "normal", "roughness", "metallic", "ambientOcclusion", "emissive", "opacity", "height"];
+    let look = settings.look;
+    // Tessellation applies height to geometry before shading. Only parallax needs the height texture here.
+    let enabled = [
+        look.base_color_map,
+        look.normal_map,
+        look.roughness_map,
+        look.metalness_map,
+        look.ambient_occlusion_map,
+        look.emission_map,
+        look.opacity_map,
+        look.parallax,
+    ];
+    let maps =
+        std::array::from_fn(|i| enabled[i].then(|| outputs.iter().find(|(usage, _)| *usage == usages[i]).map(|(_, output)| (*output).clone())).flatten());
+    let job = super::gpu::ViewportJob { key, full, area, document: app.session.document_id, pixels: [pixels.0, pixels.1], scene, light, settings, maps };
+    app.view3d.gpu.as_mut().is_some_and(|gpu| gpu.start(ctx, job))
 }
 
 /// The pixels of a frame drawn while the camera moves: `scale` of the view's pixels on screen, in
@@ -377,8 +458,8 @@ fn moving_pixels(view: &View3d, rect: Rect, pixels_per_point: f32, scale: f32) -
 }
 
 /// Render a frame on this thread.
-fn render_now(app: &mut MaterialCraftApp, (width, height): (u32, u32), supersample: u32, resting: bool) -> Option<Frame> {
-    let (scene, light, maps, settings) = inputs(app, supersample, resting)?;
+fn render_now(app: &mut MaterialCraftApp, ctx: &egui::Context, (width, height): (u32, u32), supersample: u32, resting: bool) -> Option<Frame> {
+    let (scene, light, maps, settings) = inputs(app, ctx, supersample, resting)?;
     let started = crate::now_ms();
     let pixels = materialcraft_render::render(&scene.scene, &maps, &light, &settings, width, height);
     Some(Frame { width, height, pixels, milliseconds: (crate::now_ms() - started) as f32, scene })
@@ -393,7 +474,7 @@ fn resting_samples(view: &View3d) -> u32 {
 #[cfg(not(target_arch = "wasm32"))]
 fn start_full(app: &mut MaterialCraftApp, ctx: &egui::Context, rect: Rect, key: u64, size: (u32, u32)) {
     let samples = resting_samples(&app.session.view3d);
-    let Some((scene, light, maps, settings)) = inputs(app, samples, true) else { return };
+    let Some((scene, light, maps, settings)) = inputs(app, ctx, samples, true) else { return };
     let (width, height) = frame_pixels(&app.session.view3d, rect, ctx.pixels_per_point());
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel();
@@ -409,7 +490,7 @@ fn start_full(app: &mut MaterialCraftApp, ctx: &egui::Context, rect: Rect, key: 
         Ok(_) => app.view3d.job = Some(FrameJob { key, size, cancel, rx }),
         Err(error) => {
             log::warn!("could not start a 3D view render thread ({error}); rendering here");
-            if let Some(frame) = render_now(app, (width, height), samples, true) {
+            if let Some(frame) = render_now(app, ctx, (width, height), samples, true) {
                 show_frame(app, ctx, frame, key, true, size);
             }
         }
@@ -421,7 +502,7 @@ fn start_full(app: &mut MaterialCraftApp, ctx: &egui::Context, rect: Rect, key: 
 fn start_full(app: &mut MaterialCraftApp, ctx: &egui::Context, rect: Rect, key: u64, size: (u32, u32)) {
     let samples = resting_samples(&app.session.view3d);
     let pixels = frame_pixels(&app.session.view3d, rect, ctx.pixels_per_point());
-    if let Some(frame) = render_now(app, pixels, samples, true) {
+    if let Some(frame) = render_now(app, ctx, pixels, samples, true) {
         show_frame(app, ctx, frame, key, true, size);
     }
 }
@@ -429,6 +510,10 @@ fn start_full(app: &mut MaterialCraftApp, ctx: &egui::Context, rect: Rect, key: 
 /// Upload a frame and remember what it shows.
 fn show_frame(app: &mut MaterialCraftApp, ctx: &egui::Context, frame: Frame, key: u64, full: bool, size: (u32, u32)) {
     let state = &mut app.view3d;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(gpu) = &mut state.gpu {
+        gpu.hide();
+    }
     let image = ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.pixels);
     match &mut state.tex {
         Some(texture) => texture.set(image, TextureOptions::LINEAR),
@@ -526,7 +611,7 @@ mod tests {
         let displayed_label = super::super::scene_label(&app);
         app.view3d.displaced = Some((old_key, displayed_scene.clone()));
         let context = egui::Context::default();
-        let frame = render_now(&mut app, (16, 16), 1, false).unwrap();
+        let frame = render_now(&mut app, &context, (16, 16), 1, false).unwrap();
         show_frame(&mut app, &context, frame, 0, true, (16, 16));
         let (_sender, receiver) = std::sync::mpsc::channel();
         app.view3d.relief_job = Some(ReliefJob { key: old_key, rx: receiver });
@@ -560,7 +645,7 @@ mod tests {
             let vertex_bytes = scene.mesh.positions.capacity() * std::mem::size_of::<materialcraft_engine::geom::glam::Vec3>();
             peak_displayed_vertex_bytes = peak_displayed_vertex_bytes.max(vertex_bytes);
             app.view3d.displaced = Some((key, scene));
-            let frame = render_now(&mut app, (16, 16), 1, false).unwrap();
+            let frame = render_now(&mut app, &context, (16, 16), 1, false).unwrap();
             let previous_vertex_bytes = app
                 .view3d
                 .shown_scene

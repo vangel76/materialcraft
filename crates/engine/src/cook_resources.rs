@@ -26,15 +26,13 @@ impl CookResources {
     pub const MAX_CACHE_MIB: u32 = 2048;
 }
 
-pub(crate) type BlurFactory = fn() -> Option<Arc<dyn BlurExecutor>>;
+pub(crate) type BlurFactory = Arc<dyn Fn() -> Option<Arc<dyn BlurExecutor>> + Send + Sync>;
 
 impl Session {
     /// A caller supplies its lazy compute factory. A bare engine session is CPU-only.
-    pub fn install_blur_factory(&mut self, factory: fn() -> Option<Arc<dyn BlurExecutor>>) {
-        self.blur_factory = Some(factory);
-        if self.cook_resources.gpu_filters && self.blur_executor.is_none() {
-            self.blur_executor = factory();
-        }
+    pub fn install_blur_factory(&mut self, factory: impl Fn() -> Option<Arc<dyn BlurExecutor>> + Send + Sync + 'static) {
+        self.blur_executor = if self.cook_resources.gpu_filters { factory() } else { None };
+        self.blur_factory = Some(Arc::new(factory));
     }
 
     /// End the workspace's cook history. A finishing worker keeps its own result and cannot refill the next workspace.
@@ -42,7 +40,7 @@ impl Session {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner).set_limit(0);
         self.cache = Arc::new(Mutex::new(materialcraft_eval::Cache::new((self.cook_resources.cache_mib as usize) << 20)));
         *self.inspection_means.get_mut().unwrap_or_else(PoisonError::into_inner) = Default::default();
-        if let Some(factory) = self.blur_factory {
+        if let Some(factory) = &self.blur_factory {
             self.blur_executor = if self.cook_resources.gpu_filters { factory() } else { None };
         }
     }

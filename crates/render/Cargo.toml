@@ -20,6 +20,7 @@ materialcraft-nodes.workspace = true
 craft-gpu-device.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
+half.workspace = true
 log.workspace = true
 
 [target.'cfg(windows)'.dependencies]

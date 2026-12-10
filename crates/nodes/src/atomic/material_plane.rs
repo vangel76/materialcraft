@@ -84,6 +84,10 @@ impl MaterialImage {
         }
     }
 
+    pub fn host_pending(&self) -> bool {
+        self.host.get().is_none()
+    }
+
     pub fn ready_host(&self) -> Option<&Image> {
         self.host.get().and_then(Option::as_ref)
     }

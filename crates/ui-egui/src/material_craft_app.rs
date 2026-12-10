@@ -214,6 +214,13 @@ impl MaterialCraftApp {
         let (settings, report) = craft_settings::SettingsStore::open_with(craft_settings::OpenOptions::new(options.settings).legacy(legacy));
         log::info!("settings loaded from {:?}", report.source);
         let mut app = MaterialCraftApp::headless(session, settings.get().clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(display) = &cc.wgpu_render_state
+            && app.view3d.attach_gpu(display)
+        {
+            let (device, queue, info) = (display.device.clone(), display.queue.clone(), display.adapter.get_info());
+            app.session.install_blur_factory(move || materialcraft_render::presentation_executor(device.clone(), queue.clone(), info.clone()));
+        }
         app.settings = settings;
         app.frame = options.frame;
         app.ui.windows.home = app.ui.prefs.show_home && app.session.path.is_none();
@@ -252,6 +259,10 @@ impl MaterialCraftApp {
                 menu_or_quit_fallback(craft_menu::mac::install(&cc.egui_ctx, &app.menu), || craft_menu::mac::install_app_menu(&cc.egui_ctx, name));
         }
         app
+    }
+
+    pub(crate) fn viewport_gpu_available(&self) -> bool {
+        self.session.cook_resources.gpu_filters && self.view3d.gpu_available()
     }
 
     /// The Host's services every app shares: the app's identity and icon (the update dialogs show both) and the

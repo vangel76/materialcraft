@@ -1,5 +1,5 @@
 use super::{blur_submission::BlurSubmission, blur_windows::BlurWindows};
-use craft_gpu_device::{Opened, Preference, Request};
+use craft_gpu_device::{DeviceHealth, Opened, Preference, Request};
 use craft_texture::{Image, ImageBacking, Kind};
 use materialcraft_nodes::atomic::{BlurAxis, BlurExecution};
 use std::time::Instant;
@@ -36,8 +36,16 @@ pub(super) fn filter_instance() -> Option<wgpu::Instance> {
     craft_gpu_device::native_instance().ok()
 }
 
+#[derive(Clone)]
+pub(super) struct FilterGpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub health: DeviceHealth,
+    pub info: wgpu::AdapterInfo,
+}
+
 pub(super) struct BlurDevice {
-    pub opened: Opened,
+    pub opened: FilterGpu,
     windows: BlurWindows,
     layout: wgpu::BindGroupLayout,
     pub(super) name: String,
@@ -64,9 +72,15 @@ impl BlurDevice {
     }
 
     pub(super) fn from_opened(opened: Opened, force: bool) -> Option<Self> {
-        let backend = opened.candidate.backend;
-        if !(backend == wgpu::Backend::Vulkan || cfg!(windows) && backend == wgpu::Backend::Dx12)
-            || (!force && opened.candidate.device_type == wgpu::DeviceType::Cpu)
+        Self::from_gpu(FilterGpu { info: opened.adapter.get_info(), device: opened.device, queue: opened.queue, health: opened.health }, force)
+    }
+
+    pub(super) fn from_gpu(opened: FilterGpu, force: bool) -> Option<Self> {
+        let backend = opened.info.backend;
+        if !(backend == wgpu::Backend::Vulkan
+            || cfg!(windows) && backend == wgpu::Backend::Dx12
+            || cfg!(target_os = "macos") && backend == wgpu::Backend::Metal)
+            || (!force && opened.info.device_type == wgpu::DeviceType::Cpu)
         {
             return None;
         }
@@ -104,7 +118,7 @@ impl BlurDevice {
             usage: wgpu::BufferUsages::STORAGE,
             contents: bytemuck::cast_slice(&levels),
         });
-        let name = format!("{:?} / {}", opened.candidate.backend, opened.candidate.name);
+        let name = format!("{:?} / {}", opened.info.backend, opened.info.name);
         let layout = pipeline.get_bind_group_layout(0);
         Some(Self {
             opened,

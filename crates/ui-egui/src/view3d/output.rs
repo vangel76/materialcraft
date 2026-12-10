@@ -7,9 +7,9 @@ use craft_ui::runtime::commands::{ClipItem, ClipboardHandle};
 
 /// Put the shown frame on the clipboard
 pub(super) fn copy_render(app: &mut MaterialCraftApp, context: &egui::Context) {
-    let Some((width, height, pixels)) = &app.view3d.shown else { return };
+    let Some((width, height, pixels)) = app.view3d.read_frame() else { return };
 
-    let image = egui::ColorImage::from_rgba_unmultiplied([*width as usize, *height as usize], pixels);
+    let image = egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &pixels);
     match ClipboardHandle::of(context).offer(&[ClipItem::Image(std::sync::Arc::new(image))]) {
         Ok(_) => app.toast(tr("Render copied to the clipboard"), false),
         Err(error) => {
@@ -22,7 +22,7 @@ pub(super) fn copy_render(app: &mut MaterialCraftApp, context: &egui::Context) {
 /// Ask where to save the shown frame: PNG (the default), OpenEXR or TGA, named after the package
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn save_render(app: &mut MaterialCraftApp) {
-    let Some(frame) = app.view3d.shown.clone() else { return };
+    let Some(frame) = app.view3d.read_frame() else { return };
 
     let dialog = craft_host::PickRequest::save("export")
         .file_name(render_file_name(&app.session.pkg.name))

@@ -79,8 +79,7 @@ pub(super) fn prepare(app: &mut MaterialCraftApp, area: Rect, view_rect: Rect, p
 
     let statistics = if view.scene_stats { statistics(app, &scene) } else { Vec::new() };
     let resolution = view.show_resolution.then(|| {
-        let (width, height) =
-            app.view3d.shown.as_ref().map_or_else(|| super::frame::frame_pixels(&view, view_rect, pixels_per_point), |(width, height, _)| (*width, *height));
+        let (width, height) = app.view3d.shown_size().unwrap_or_else(|| super::frame::frame_pixels(&view, view_rect, pixels_per_point));
         trf("{width} × {height} px", &[("width", &width), ("height", &height)])
     });
     let rate = if view.fps {

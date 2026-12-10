@@ -4,12 +4,12 @@ mod blur_submission;
 mod blur_windows;
 mod filter_device_state;
 mod fx_map_device;
-mod material_device;
+pub(crate) mod material_device;
 mod pixel_device;
 mod warp_device;
 mod window_buffer;
 
-use blur_device::BlurDevice;
+use blur_device::{BlurDevice, FilterGpu};
 use craft_texture::Image;
 use filter_device_state::FilterDeviceState;
 use materialcraft_core::OutputFormat;
@@ -58,13 +58,22 @@ const COLD_PIXEL_PASSES: u64 = 2 * 2048 * 2048;
 const WARM_PIXELS: u64 = 512 * 512;
 
 pub(super) fn executor() -> Option<Arc<dyn BlurExecutor>> {
+    new_executor(None)
+}
+
+pub fn presentation_executor(device: wgpu::Device, queue: wgpu::Queue, info: wgpu::AdapterInfo) -> Option<Arc<dyn BlurExecutor>> {
+    new_executor(Some(FilterGpu { device, queue, info, health: craft_gpu_device::DeviceHealth::new() }))
+}
+
+fn new_executor(gpu: Option<FilterGpu>) -> Option<Arc<dyn BlurExecutor>> {
     let preference = std::env::var("MATERIALCRAFT_COMPUTE").unwrap_or_default();
-    (preference != "cpu").then(|| Arc::new(NativeFilters { force: preference == "gpu", device: Mutex::default() }) as _)
+    (preference != "cpu").then(|| Arc::new(NativeFilters { force: preference == "gpu", device: Mutex::default(), gpu }) as _)
 }
 
 struct NativeFilters {
     force: bool,
     device: Mutex<FilterDeviceState>,
+    gpu: Option<FilterGpu>,
 }
 
 impl BlurExecutor for NativeFilters {
@@ -183,11 +192,11 @@ impl NativeFilters {
     ) -> Option<(T, BlurExecution)> {
         let mut slot = self.device.try_lock().ok()?;
         let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
-        let too_small = if slot.cold() { cold_work < COLD_PIXEL_PASSES } else { pixels < WARM_PIXELS };
+        let too_small = if slot.cold() && self.gpu.is_none() { cold_work < COLD_PIXEL_PASSES } else { pixels < WARM_PIXELS };
         if cancelled() || (!self.force && too_small) {
             return None;
         }
-        let (device, setup_ms) = slot.acquire(self.force, warp)?;
+        let (device, setup_ms) = slot.acquire(self.force, warp, self.gpu.as_ref())?;
         let mut result = submit(device, &cancelled);
         if let Some(fault) = device.opened.health.fault() {
             log::warn!("Material filter compute failed: {fault}");

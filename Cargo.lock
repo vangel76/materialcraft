@@ -4217,6 +4217,7 @@ dependencies = [
  "bytemuck",
  "craft-gpu-device",
  "craft-texture",
+ "half",
  "log",
  "materialcraft-core",
  "materialcraft-geom",

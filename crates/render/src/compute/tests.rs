@@ -82,12 +82,12 @@ fn resident_warps_and_switches_match_each_stored_cpu_channel_with_one_readback()
 #[test]
 fn an_isolated_warp_stays_on_cpu_and_the_next_demand_finishes_device_selection() {
     let mut state = FilterDeviceState::default();
-    assert!(state.acquire(false, true).is_none());
+    assert!(state.acquire(false, true, None).is_none());
     assert!(matches!(state, FilterDeviceState::WarpSeen));
 
-    let available = state.acquire(false, true).is_some();
+    let available = state.acquire(false, true, None).is_some();
     assert!(matches!(state, FilterDeviceState::Ready(_) | FilterDeviceState::Unavailable));
-    let reused = state.acquire(false, false);
+    let reused = state.acquire(false, false, None);
     assert_eq!(reused.is_some(), available);
     if let Some((_, setup_ms)) = reused {
         assert_eq!(setup_ms, 0.0);
@@ -237,7 +237,7 @@ fn normalized_filters_match_every_stored_channel_and_recover_after_device_loss()
 
     {
         let mut slot = executor.device.lock().unwrap();
-        let (device, _) = slot.acquire(true, false).unwrap();
+        let (device, _) = slot.acquire(true, false, None).unwrap();
         let cancelled_job = device.submit(&input, &passes, 65535, || false).unwrap();
         assert!(cancelled_job.finish(&device.opened, input.width(), input.height(), input.kind(), || true).is_none());
 

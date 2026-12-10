@@ -29,6 +29,12 @@ struct BufferPlane {
     thumbnail: Arc<OnceLock<wgpu::ComputePipeline>>,
 }
 
+/// The storage plane for a viewport using the very same wgpu device.
+pub(crate) fn resident_plane<'a>(image: &'a materialcraft_nodes::atomic::MaterialImage, device: &wgpu::Device) -> Option<&'a wgpu::Buffer> {
+    let plane = image.plane.as_any().downcast_ref::<BufferPlane>()?;
+    (&plane.device == device && plane.health.fault().is_none()).then_some(&plane.buffer)
+}
+
 impl MaterialPlane for BufferPlane {
     fn as_any(&self) -> &dyn std::any::Any {
         self

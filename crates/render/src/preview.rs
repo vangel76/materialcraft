@@ -156,13 +156,16 @@ impl Scene {
 
     /// The scene the 3D view shows for `maps`: displaced by the height output repeated `repeats` times along U and V, or `None` when nothing moves.
     pub fn with_relief(&self, maps: &Maps, relief: Relief, repeats: [f32; 2], max_triangles: usize) -> Option<Scene> {
-        let height = maps.height.as_ref()?;
+        self.with_height(maps.height.as_ref()?, maps.normal.is_some(), relief, repeats, max_triangles)
+    }
+
+    pub(crate) fn with_height(&self, height: &Image, uses_normal_map: bool, relief: Relief, repeats: [f32; 2], max_triangles: usize) -> Option<Scene> {
         if !(relief.depth.is_finite() && relief.depth > 0.0) {
             return None;
         }
 
         // Without a normal map the displaced surface's own normals show the relief
-        let displacement = Displacement { depth: relief.depth * self.radius, level: relief.level, repeats, max_triangles, shade_relief: maps.normal.is_none() };
+        let displacement = Displacement { depth: relief.depth * self.radius, level: relief.level, repeats, max_triangles, shade_relief: !uses_normal_map };
         Some(Scene::displaced(&self.mesh, height, &displacement))
     }
 }
@@ -333,7 +336,7 @@ fn tone_map(space: ColorSpace, value: f32) -> f32 {
 }
 
 /// The scene light that [`tone_map`] turns into `display`, so a chosen background color shows as chosen
-fn inverse_tone_map(space: ColorSpace, display: f32) -> f32 {
+pub(crate) fn inverse_tone_map(space: ColorSpace, display: f32) -> f32 {
     let display = if display.is_finite() { display.clamp(0.0, 1.0) } else { 0.0 };
     if space == ColorSpace::Srgb {
         return display;
