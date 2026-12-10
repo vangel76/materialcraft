@@ -257,7 +257,8 @@ fn check_clouds_2_gpu(path: &str, connected: bool) {
     let mut cpu = Session::with_library(Package::new("Clouds 2"), Arc::new(NodeLibrary::default()));
     file_cmds::open_file(&mut cpu, path).unwrap();
     cpu.graph_mut().unwrap().size = [12; 2];
-    let ids: Vec<_> = cpu.graph().unwrap().nodes.iter().filter(|node| node.def == "fx_map" || node.def == "output").map(|node| node.id).collect();
+    let ids: Vec<_> =
+        cpu.graph().unwrap().nodes.iter().filter(|node| node.def == "fx_map" || node.def == "output").map(|node| (node.id, node.def == "output")).collect();
     let mut gpu = Headless::new(Session::with_library(cpu.pkg.clone(), Arc::new(NodeLibrary::default())), Filesystem::Denied);
 
     for seed in [0, 1] {
@@ -272,9 +273,10 @@ fn check_clouds_2_gpu(path: &str, connected: bool) {
         eprintln!("{path} seed {seed}: CPU {cpu_time:?}, GPU {gpu_time:?}, {reply}");
         assert_eq!(reply["gpuOperations"]["fx_map"], 3, "{reply}");
         if connected {
-            assert!(reply["gpuTransfers"]["reusedInputBytes"].as_u64().unwrap() > 0, "{reply}");
+            let reused = reply["nodes"].as_array().unwrap().iter().filter(|n| n["gpu"]["reusedInputBytes"].as_u64().is_some_and(|bytes| bytes > 0));
+            assert_eq!(reused.count(), 2, "{reply}");
         }
-        for id in &ids {
+        for (id, output) in &ids {
             let expected = cpu.cooked.image(*id, 0).unwrap();
             let actual = gpu.session.cooked.image(*id, 0).unwrap();
             assert_eq!(actual.data().len(), expected.data().len());
@@ -290,7 +292,9 @@ fn check_clouds_2_gpu(path: &str, connected: bool) {
                 .max()
                 .unwrap_or_default();
             eprintln!("{id:?} maximum difference {maximum} U16 codes");
-            assert!(maximum <= 2, "node {id:?}: max sample error {maximum} U16 codes");
+            // The legacy output combines all three maps through Blend and Levels
+            let tolerance = if *output && !connected { 4 } else { 2 };
+            assert!(maximum <= tolerance, "node {id:?}: max sample error {maximum} U16 codes");
         }
     }
 }
