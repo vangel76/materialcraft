@@ -323,7 +323,11 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
             ]);
             let params = resolve_params(
                 def,
-                &BTreeMap::from([("pattern".into(), Value::PatternGraph(Box::new(graph))), ("background".into(), Value::Float4([0.07; 4]))]),
+                &BTreeMap::from([
+                    ("pattern".into(), Value::PatternGraph(Box::new(graph))),
+                    ("background".into(), Value::Float4([0.07; 4])),
+                    ("color_mode".into(), Value::Bool(false)),
+                ]),
             );
             let vars = BTreeMap::from([("$tiling".into(), Value::Int(if tile { 3 } else { 0 }))]);
             let ctx = CookContext {
