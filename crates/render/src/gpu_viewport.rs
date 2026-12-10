@@ -20,6 +20,7 @@ const CHANNELS: usize = 8;
 pub struct GpuViewport {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    health: crate::DeviceHealth,
     pipeline: wgpu::ComputePipeline,
     unpack: wgpu::ComputePipeline,
     geometry: Option<Geometry>,
@@ -49,7 +50,7 @@ impl GpuViewport {
             && limits.max_compute_invocations_per_workgroup >= 64
     }
 
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, health: crate::DeviceHealth) -> Self {
         let pipeline = |label, source: &'static str, entry_point| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) });
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -74,6 +75,7 @@ impl GpuViewport {
         Self {
             device: device.clone(),
             queue: queue.clone(),
+            health,
             pipeline: pipeline(
                 "3D material viewport",
                 concat!(include_str!("gpu_viewport/rays.wgsl"), include_str!("gpu_viewport/shade.wgsl")),
@@ -106,7 +108,7 @@ impl GpuViewport {
         size: [u32; 2],
     ) -> Option<ViewportFrame> {
         let limit = self.device.limits().max_texture_dimension_2d;
-        if !Self::supports(settings) || size.into_iter().any(|side| side == 0 || side > limit) {
+        if !self.health.is_ok() || !Self::supports(settings) || size.into_iter().any(|side| side == 0 || side > limit) {
             return None;
         }
 
@@ -146,9 +148,9 @@ impl GpuViewport {
             .iter()
             .position(|f| f.as_ref().is_some_and(|f| f.reusable() && f.size == size))
             .or_else(|| self.frames.iter().position(|f| f.as_ref().is_none_or(ViewportFrame::reusable)))?;
-        let frame = self.frames[frame_slot].get_or_insert_with(|| ViewportFrame::new(&self.device, &self.queue, size));
+        let frame = self.frames[frame_slot].get_or_insert_with(|| ViewportFrame::new(&self.device, &self.queue, &self.health, size));
         if frame.size != size {
-            *frame = ViewportFrame::new(&self.device, &self.queue, size);
+            *frame = ViewportFrame::new(&self.device, &self.queue, &self.health, size);
         }
         let bindings = [
             params.as_entire_binding(),
@@ -182,7 +184,9 @@ impl GpuViewport {
         }
         let submission = self.queue.submit([encoder.finish()]);
         // This runs on the viewport worker. Wait before publishing or reusing writable textures.
-        self.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(std::time::Duration::from_secs(10)) }).ok()?;
+        if !self.health.wait_timeout(&self.device, submission, std::time::Duration::from_secs(10)) {
+            return None;
+        }
         for ((new, old), input) in converted.into_iter().zip(&mut self.maps).zip(maps) {
             if input.is_none() || new.is_some() {
                 *old = new;
@@ -205,7 +209,7 @@ mod tests {
         if !device.adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) {
             return;
         }
-        let mut gpu = GpuViewport::new(&device.device, &device.queue);
+        let mut gpu = GpuViewport::new(&device.device, &device.queue, device.health.clone());
         let scene = Arc::new(Scene::builtin("sphere"));
         let light = Lighting::new("studio");
         let red = Image::filled(16, 16, Kind::Color, [0.8, 0.1, 0.1, 1.0]);

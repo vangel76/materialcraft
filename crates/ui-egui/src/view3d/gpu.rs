@@ -10,6 +10,7 @@ use crate::MaterialCraftApp;
 
 pub(super) struct GpuView {
     display: RenderState,
+    pub(super) health: materialcraft_render::DeviceHealth,
     viewport: Option<GpuViewport>,
     pending: Option<Pending>,
     shown: Option<ViewportFrame>,
@@ -21,7 +22,7 @@ struct Pending {
     key: u64,
     full: bool,
     area: (u32, u32),
-    document: u64,
+    content: u64,
     result: Receiver<Finished>,
 }
 
@@ -34,18 +35,16 @@ struct Finished {
 
 impl GpuView {
     pub fn new(display: &RenderState) -> Option<Self> {
-        GpuViewport::available(&display.device, &display.adapter).then(|| Self {
-            display: display.clone(),
-            viewport: None,
-            pending: None,
-            shown: None,
-            texture: None,
-            declined: None,
+        GpuViewport::available(&display.device, &display.adapter).then(|| {
+            let health = materialcraft_render::DeviceHealth::new();
+            let on_loss = health.clone();
+            display.set_device_lost_callback(move |reason, message| on_loss.record_device_loss(format!("{reason:?}: {message}")));
+            Self { display: display.clone(), health, viewport: None, pending: None, shown: None, texture: None, declined: None }
         })
     }
 
     pub fn available(&self) -> bool {
-        !self.display.is_device_lost()
+        !self.display.is_device_lost() && self.health.is_ok()
     }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
@@ -70,17 +69,26 @@ impl GpuView {
         }
     }
 
+    pub fn release(&mut self) {
+        self.hide();
+        self.viewport = None;
+        self.declined = None;
+        if self.pending.as_ref().is_some_and(|job| !matches!(job.result.try_recv(), Err(TryRecvError::Empty))) {
+            self.pending = None;
+        }
+    }
+
     pub fn can_draw(&self, key: u64) -> bool {
         self.available() && self.declined != Some(key)
     }
 
-    pub fn collect(app: &mut MaterialCraftApp, wanted: u64, moving: bool) {
+    pub fn collect(app: &mut MaterialCraftApp, wanted: u64, moving_content: Option<u64>) {
         let Some(gpu) = &mut app.view3d.gpu else { return };
         let Some(pending) = gpu.pending.take() else { return };
         match pending.result.try_recv() {
             Ok(finished) => {
                 gpu.viewport = Some(finished.viewport);
-                let allowed = pending.key == wanted || moving && !pending.full && pending.document == app.session.document_id;
+                let allowed = pending.key == wanted || !pending.full && moving_content == Some(pending.content);
                 if allowed && gpu.available() && app.session.cook_resources.gpu_filters {
                     let Some(frame) = finished.frame else {
                         gpu.declined = Some(pending.key);
@@ -118,12 +126,13 @@ impl GpuView {
         let (sender, result) = mpsc::channel();
         let device = self.display.device.clone();
         let queue = self.display.queue.clone();
+        let health = self.health.clone();
         let viewport = self.viewport.take();
         let (repaint, viewport_id) = (ctx.clone(), ctx.viewport_id());
-        let (key, area, full, document) = (job.key, job.area, job.full, job.document);
+        let (key, area, full, content) = (job.key, job.area, job.full, job.content);
         let worker = std::thread::Builder::new().name("materialcraft-view3d-gpu".into()).spawn(move || {
             let start = std::time::Instant::now();
-            let mut viewport = viewport.unwrap_or_else(|| GpuViewport::new(&device, &queue));
+            let mut viewport = viewport.unwrap_or_else(|| GpuViewport::new(&device, &queue, health));
             let maps = job.maps.each_ref().map(|m| match m {
                 Some(NodeOutput::Device(image)) => Some(MaterialInput::Device(image)),
                 Some(output) => output.ready_image().map(MaterialInput::Host),
@@ -137,7 +146,7 @@ impl GpuView {
         if worker.is_err() {
             return false;
         }
-        self.pending = Some(Pending { key, full, area, document, result });
+        self.pending = Some(Pending { key, full, area, content, result });
         true
     }
 }
@@ -154,7 +163,7 @@ pub(super) struct ViewportJob {
     pub key: u64,
     pub full: bool,
     pub area: (u32, u32),
-    pub document: u64,
+    pub content: u64,
     pub pixels: [u32; 2],
     pub scene: FrameScene,
     pub light: std::sync::Arc<Lighting>,

@@ -216,10 +216,10 @@ impl MaterialCraftApp {
         let mut app = MaterialCraftApp::headless(session, settings.get().clone());
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(display) = &cc.wgpu_render_state
-            && app.view3d.attach_gpu(display)
+            && let Some(health) = app.view3d.attach_gpu(display)
         {
             let (device, queue, info) = (display.device.clone(), display.queue.clone(), display.adapter.get_info());
-            app.session.install_blur_factory(move || materialcraft_render::presentation_executor(device.clone(), queue.clone(), info.clone()));
+            app.session.install_blur_factory(move || materialcraft_render::presentation_executor(device.clone(), queue.clone(), info.clone(), health.clone()));
         }
         app.settings = settings;
         app.frame = options.frame;
@@ -694,6 +694,10 @@ impl MaterialCraftApp {
         }
 
         crate::edit_commit::step_pending_text(self);
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.viewport_gpu_available() {
+            self.view3d.release_gpu();
+        }
         cook::drive(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {

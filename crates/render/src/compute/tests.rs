@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 #[test]
 #[ignore = "requires an admitted compute adapter"]
 fn resident_switch_preserves_fractional_weights_at_u16_rounding_boundaries() {
-    let executor = NativeFilters { force: true, device: Mutex::default() };
+    let executor = NativeFilters { force: true, device: Mutex::default(), gpu: None };
     let plane = |stride: u16| Image::gray(256, 256, |x, y| f32::from(((y * 256 + x) as u16).wrapping_mul(stride)) / 65535.0).with_integer_sampling(true);
     let fg = plane(1571);
     let bg = plane(9041);
@@ -31,7 +31,7 @@ fn resident_switch_preserves_fractional_weights_at_u16_rounding_boundaries() {
 #[ignore = "requires an admitted compute adapter"]
 fn resident_warps_and_switches_match_each_stored_cpu_channel_with_one_readback() {
     use materialcraft_core::Value;
-    let executor = NativeFilters { force: true, device: Mutex::default() };
+    let executor = NativeFilters { force: true, device: Mutex::default(), gpu: None };
     let source = Image::gray(64, 32, |x, y| ((x * 1297 + y * 121) % 65536) as f32 / 65535.0).with_integer_sampling(true);
     let map = Image::gray(64, 32, |x, y| ((x ^ y) % 17) as f32 / 16.0).with_integer_sampling(true);
     let mut cpu = vec![source.clone(), map.clone()];
@@ -100,7 +100,7 @@ fn directional_warp_matches_the_cpu_at_texel_ties_and_across_tiled_edges() {
     use materialcraft_core::Value;
     use materialcraft_nodes::atomic::directional_warp_with;
 
-    let executor = NativeFilters { force: true, device: Mutex::default() };
+    let executor = NativeFilters { force: true, device: Mutex::default(), gpu: None };
     let def = find("directional_warp").unwrap();
     let source = Image::gray(128, 64, |x, y| ((x + 353 * y).wrapping_mul(2654435761) >> 16) as f32 / 65535.0).with_integer_sampling(true);
     for (width, height) in [(64, 32), (128, 64)] {
@@ -174,7 +174,7 @@ fn directional_warp_matches_the_cpu_at_texel_ties_and_across_tiled_edges() {
 #[test]
 #[ignore = "requires compute dispatch on a physical or software adapter"]
 fn normalized_filters_match_every_stored_channel_and_recover_after_device_loss() {
-    let executor = NativeFilters { force: true, device: Mutex::default() };
+    let executor = NativeFilters { force: true, device: Mutex::default(), gpu: None };
     let mut input = Image::generate(64, 32, Kind::Color, |x, y| {
         std::array::from_fn(|c| (((x * 131 + y * 719 + (c as u32 * 37)).wrapping_mul(2_654_435_761)) >> 16) as f32 / 65535.0)
     })
@@ -277,7 +277,7 @@ fn oversized_dispatch_declines_before_allocation_and_the_device_accepts_the_next
 fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
     use materialcraft_core::{PatternGraph, PatternNodeKind, Value};
 
-    let executor = NativeFilters { force: true, device: Mutex::default() };
+    let executor = NativeFilters { force: true, device: Mutex::default(), gpu: None };
     let def = find("fx_map").unwrap();
     let mut failures = Vec::new();
 
@@ -372,7 +372,7 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
 #[test]
 #[ignore = "requires an admitted compute adapter"]
 fn gray_filter_plan_reuses_packed_inputs_without_expanding_host_storage() {
-    let executor = NativeFilters { force: true, device: Mutex::default() };
+    let executor = NativeFilters { force: true, device: Mutex::default(), gpu: None };
     let packed = |stride: u16| {
         let codes = (0_u16..4096).map(|i| i.wrapping_mul(stride)).collect();
         Image::from_unorm16(64, 64, Kind::Gray, codes, &craft_texture::Limits::default()).unwrap()
@@ -416,7 +416,7 @@ fn material_filters_keep_normalized_intermediates_on_the_device() {
     use materialcraft_core::Value;
     use materialcraft_nodes::atomic::MaterialImage;
 
-    let executor = NativeFilters { force: true, device: Mutex::default() };
+    let executor = NativeFilters { force: true, device: Mutex::default(), gpu: None };
     let source = Image::gray(128, 64, |x, y| ((x * 719 + y * 151) % 65536) as f32 / 65535.0).with_integer_sampling(true);
     let mut cpu = vec![source.clone()];
     let mut results = Vec::new();

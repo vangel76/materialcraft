@@ -76,15 +76,17 @@ fn closest(ray: Ray, reach: f32) -> Hit {
             let ac = vertices[corner.z].position.xyz - a;
             let cross_dir = cross(ray.direction, ac);
             let det = dot(ab, cross_dir);
-            if (abs(det) < 1e-10) { continue; }
+            if (abs(det) < 1e-12) { continue; }
             let away = ray.origin - a;
             let u = dot(away, cross_dir) / det;
-            if (u < 0.0 || u > 1.0) { continue; }
+            // Match the CPU ray test so adjacent triangles meet at a shared edge.
+            let edge = 1e-5;
+            if (u < -edge || u > 1.0 + edge) { continue; }
             let cross_away = cross(away, ab);
             let v = dot(ray.direction, cross_away) / det;
-            if (v < 0.0 || u + v > 1.0) { continue; }
+            if (v < -edge || u + v > 1.0 + edge) { continue; }
             let distance = dot(ac, cross_away) / det;
-            if (distance > 1e-7 && distance < hit.distance) {
+            if (distance > 0.0 && distance < hit.distance) {
                 hit = Hit(distance, t, vec3(1.0 - u - v, u, v));
             }
         }

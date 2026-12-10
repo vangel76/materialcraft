@@ -144,14 +144,22 @@ fn rendered_part(view: &View3d) -> View3d {
     }
 }
 
-fn content_key(app: &MaterialCraftApp, size: (u32, u32), pixels: (u32, u32), relief_shown: Option<u64>) -> u64 {
+fn content_key(app: &MaterialCraftApp, size: (u32, u32), pixels: (u32, u32), relief_shown: Option<u64>) -> (u64, u64) {
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     let mut hasher = DefaultHasher::new();
     (size, pixels, app.session.custom_mesh.as_ref().map(|(name, _)| (name, app.session.custom_mesh_generation)), relief_shown).hash(&mut hasher);
-    serde_json::to_string(&rendered_part(&app.session.rendered_view3d())).unwrap_or_default().hash(&mut hasher);
+    let mut view = rendered_part(&app.session.rendered_view3d());
+    let pose = [view.yaw, view.pitch, view.distance, view.target[0], view.target[1], view.target[2]];
+    view.yaw = 0.0;
+    view.pitch = 0.0;
+    view.distance = 1.0;
+    view.target = [0.0; 3];
+    serde_json::to_string(&view).unwrap_or_default().hash(&mut hasher);
     (app.session.document_id, app.session.material_key(), app.viewport_gpu_available()).hash(&mut hasher);
-    hasher.finish()
+    let content = hasher.finish();
+    pose.map(f32::to_bits).hash(&mut hasher);
+    (hasher.finish(), content)
 }
 
 /// Keep the 3D view's texture up to date: a quick frame right away while the camera moves, the
@@ -165,10 +173,12 @@ pub(super) fn render(app: &mut MaterialCraftApp, ctx: &egui::Context, rect: Rect
     app.view3d.size = Some(size);
 
     let relief_shown = update_relief(app, ctx);
-    let key = content_key(app, size, frame_pixels(&app.session.view3d, rect, ctx.pixels_per_point()), relief_shown);
+    let (key, content) = content_key(app, size, frame_pixels(&app.session.view3d, rect, ctx.pixels_per_point()), relief_shown);
     collect(app, ctx, key);
     #[cfg(not(target_arch = "wasm32"))]
-    super::gpu::GpuView::collect(app, key, moving);
+    super::gpu::GpuView::collect(app, key, moving.then_some(content));
+    #[cfg(target_arch = "wasm32")]
+    let _ = content;
     if app.view3d.key == Some((key, true)) || (moving && app.view3d.key == Some((key, false))) {
         return;
     }
@@ -179,7 +189,7 @@ pub(super) fn render(app: &mut MaterialCraftApp, ctx: &egui::Context, rect: Rect
         let (scale, rays) = MOVE_LEVELS[level];
         let pixels = moving_pixels(&app.session.view3d, rect, ctx.pixels_per_point(), scale);
         #[cfg(not(target_arch = "wasm32"))]
-        if start_gpu(app, ctx, pixels, rays, key, size, false) {
+        if start_gpu(app, ctx, pixels, rays, (key, content), size, false) {
             ctx.request_repaint_after(Duration::from_secs_f64(SETTLE));
             return;
         }
@@ -206,7 +216,7 @@ pub(super) fn render(app: &mut MaterialCraftApp, ctx: &egui::Context, rect: Rect
     {
         let pixels = frame_pixels(&app.session.view3d, rect, ctx.pixels_per_point());
         let samples = resting_samples(&app.session.view3d);
-        if start_gpu(app, ctx, pixels, samples, key, size, true) {
+        if start_gpu(app, ctx, pixels, samples, (key, content), size, true) {
             return;
         }
     }
@@ -417,7 +427,15 @@ fn inputs(app: &mut MaterialCraftApp, ctx: &egui::Context, supersample: u32, res
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn start_gpu(app: &mut MaterialCraftApp, ctx: &egui::Context, pixels: (u32, u32), samples: u32, key: u64, area: (u32, u32), full: bool) -> bool {
+fn start_gpu(
+    app: &mut MaterialCraftApp,
+    ctx: &egui::Context,
+    pixels: (u32, u32),
+    samples: u32,
+    (key, content): (u64, u64),
+    area: (u32, u32),
+    full: bool,
+) -> bool {
     if !app.viewport_gpu_available() || !app.view3d.gpu.as_ref().is_some_and(|gpu| gpu.can_draw(key)) {
         return false;
     }
@@ -442,7 +460,7 @@ fn start_gpu(app: &mut MaterialCraftApp, ctx: &egui::Context, pixels: (u32, u32)
     ];
     let maps =
         std::array::from_fn(|i| enabled[i].then(|| outputs.iter().find(|(usage, _)| *usage == usages[i]).map(|(_, output)| (*output).clone())).flatten());
-    let job = super::gpu::ViewportJob { key, full, area, document: app.session.document_id, pixels: [pixels.0, pixels.1], scene, light, settings, maps };
+    let job = super::gpu::ViewportJob { key, content, full, area, pixels: [pixels.0, pixels.1], scene, light, settings, maps };
     app.view3d.gpu.as_mut().is_some_and(|gpu| gpu.start(ctx, job))
 }
 
@@ -780,6 +798,22 @@ mod resolution_tests {
 
         app.session.view3d.wireframe = true;
         assert_ne!(content_key(&app, (400, 300), (400, 300), None), key, "the wireframe is part of the picture");
+    }
+
+    #[test]
+    fn moving_frames_can_lag_camera_but_not_scene_changes() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), crate::UiState::default());
+        let size = (64, 48);
+        let (frame, content) = content_key(&app, size, size, None);
+
+        app.session.view3d.yaw += 12.0;
+        let (orbit_frame, orbit_content) = content_key(&app, size, size, None);
+        assert_ne!(frame, orbit_frame);
+        assert_eq!(content, orbit_content);
+
+        app.session.view3d.scene = "torus".into();
+        let (_, new_scene) = content_key(&app, size, size, None);
+        assert_ne!(content, new_scene);
     }
 }
 

@@ -71,9 +71,9 @@ impl View3dState {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn attach_gpu(&mut self, display: &eframe::egui_wgpu::RenderState) -> bool {
+    pub(crate) fn attach_gpu(&mut self, display: &eframe::egui_wgpu::RenderState) -> Option<materialcraft_render::DeviceHealth> {
         self.gpu = super::gpu::GpuView::new(display);
-        self.gpu.is_some()
+        self.gpu.as_ref().map(|gpu| gpu.health.clone())
     }
 
     pub(crate) fn gpu_available(&self) -> bool {
@@ -81,6 +81,18 @@ impl View3dState {
         return self.gpu.as_ref().is_some_and(super::gpu::GpuView::available);
         #[cfg(target_arch = "wasm32")]
         false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn release_gpu(&mut self) {
+        if let Some(gpu) = &mut self.gpu {
+            if gpu.texture().is_some() {
+                self.key = None;
+                self.shown_scene = None;
+                self.tex_size = None;
+            }
+            gpu.release();
+        }
     }
 
     pub(crate) fn backend(&self) -> &'static str {

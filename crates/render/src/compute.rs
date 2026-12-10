@@ -61,8 +61,8 @@ pub(super) fn executor() -> Option<Arc<dyn BlurExecutor>> {
     new_executor(None)
 }
 
-pub fn presentation_executor(device: wgpu::Device, queue: wgpu::Queue, info: wgpu::AdapterInfo) -> Option<Arc<dyn BlurExecutor>> {
-    new_executor(Some(FilterGpu { device, queue, info, health: craft_gpu_device::DeviceHealth::new() }))
+pub fn presentation_executor(device: wgpu::Device, queue: wgpu::Queue, info: wgpu::AdapterInfo, health: crate::DeviceHealth) -> Option<Arc<dyn BlurExecutor>> {
+    new_executor(Some(FilterGpu { device, queue, info, health }))
 }
 
 fn new_executor(gpu: Option<FilterGpu>) -> Option<Arc<dyn BlurExecutor>> {

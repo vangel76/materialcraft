@@ -10,13 +10,14 @@ use super::extent;
 pub struct ViewportFrame {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    health: crate::DeviceHealth,
     texture: Arc<wgpu::Texture>,
     pub view: wgpu::TextureView,
     pub size: [u32; 2],
 }
 
 impl ViewportFrame {
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2]) -> Self {
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, health: &crate::DeviceHealth, size: [u32; 2]) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("3D viewport frame"),
             size: extent(size),
@@ -28,7 +29,7 @@ impl ViewportFrame {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        Self { device: device.clone(), queue: queue.clone(), texture: Arc::new(texture), view, size }
+        Self { device: device.clone(), queue: queue.clone(), health: health.clone(), texture: Arc::new(texture), view, size }
     }
 
     pub(super) fn reusable(&self) -> bool {
@@ -36,6 +37,9 @@ impl ViewportFrame {
     }
 
     pub fn read_rgba8(&self) -> Option<Vec<u8>> {
+        if !self.health.is_ok() {
+            return None;
+        }
         let row = self.size[0] * 4;
         let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let stride = row.div_ceil(alignment) * alignment;
@@ -58,7 +62,9 @@ impl ViewportFrame {
             let _ = sender.send(result);
         });
         // An explicit export still must not wait indefinitely after a device fault
-        self.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(Duration::from_secs(10)) }).ok()?;
+        if !self.health.wait_timeout(&self.device, submission, Duration::from_secs(10)) {
+            return None;
+        }
         receiver.try_recv().ok()?.ok()?;
         let mapped = slice.get_mapped_range().ok()?;
         Some(mapped.chunks_exact(stride as usize).flat_map(|bytes| bytes[..row as usize].iter().copied()).collect())
