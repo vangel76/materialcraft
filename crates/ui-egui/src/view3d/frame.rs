@@ -275,9 +275,7 @@ fn relief_key_for_maps(app: &MaterialCraftApp, scene_key: &str, has_height: bool
         return None;
     }
 
-    let sources = app.session.material_preview.sources(&app.session.pkg);
-    let height_source = sources.get(&materialcraft_engine::core::MaterialChannel::Height)?;
-    let height_cook = app.session.material_source_key(height_source);
+    let height_cook = app.session.material_channel_key(materialcraft_engine::core::MaterialChannel::Height)?;
     let shaded_by_normal_map = has_normal && view.uses("geometryNormal");
     let [repeats_u, repeats_v] = materialcraft_render::uv_repeats(view);
 
@@ -291,6 +289,10 @@ fn relief_key_for_maps(app: &MaterialCraftApp, scene_key: &str, has_height: bool
 
 /// Collect a finished relief build or start a missing one; returns the key of the displaced scene shown (`None` = plain mesh).
 fn update_relief(app: &mut MaterialCraftApp, ctx: &egui::Context) -> Option<u64> {
+    if app.view3d.relief_job.is_none() && materialcraft_render::relief_of(&app.session.view3d).is_none_or(|relief| relief.depth <= 0.0) {
+        app.view3d.displaced = None;
+        return None;
+    }
     let (scene_key, base) = base_scene(app);
     let outputs = app.session.material_outputs();
     let height = outputs.iter().find(|(usage, _)| *usage == "height").map(|(_, output)| *output);
@@ -358,13 +360,11 @@ fn start_relief(app: &mut MaterialCraftApp, _ctx: &egui::Context, key: u64, base
 /// The geometry to render next: current relief when available, otherwise the base mesh
 fn requested_scene(app: &mut MaterialCraftApp) -> Arc<Scene> {
     let (scene_key, base) = base_scene(app);
+    let Some((key, displaced)) = &app.view3d.displaced else { return base };
     let outputs = app.session.material_outputs();
     let wanted = relief_key_for_maps(app, &scene_key, outputs.iter().any(|(usage, _)| *usage == "height"), outputs.iter().any(|(usage, _)| *usage == "normal"));
 
-    match &app.view3d.displaced {
-        Some((key, displaced)) if Some(*key) == wanted => displaced.clone(),
-        _ => base,
-    }
+    if Some(*key) == wanted { displaced.clone() } else { base }
 }
 
 /// Export and picking follow the uploaded frame while replacement work is pending

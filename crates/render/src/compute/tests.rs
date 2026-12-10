@@ -247,9 +247,65 @@ fn normalized_filters_match_every_stored_channel_and_recover_after_device_loss()
         assert!(submission.finish(&device.opened, input.width(), input.height(), input.kind(), || false).is_none());
     }
 
-    // The first cook observing loss declines; the next opens a fresh device
+    // The first cook observing loss declines, and the next opens a fresh device
     assert!(executor.execute(&input, &passes, OutputFormat::U16, None).is_none());
-    assert!(executor.execute(&input, &passes, OutputFormat::U16, None).is_some());
+    let (recovered, _) = executor.execute(&input, &passes, OutputFormat::U16, None).unwrap();
+    assert_eq!(recovered.data(), resident.data());
+
+    {
+        let mut slot = executor.device.lock().unwrap();
+        let (device, _) = slot.acquire(true, false).unwrap();
+        device.opened.health.mark(craft_gpu_device::Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()));
+    }
+    assert!(executor.execute(&input, &passes, OutputFormat::U16, None).is_none());
+    let (retried, _) = executor.execute(&input, &passes, OutputFormat::U16, None).unwrap();
+    assert_eq!(retried.data(), resident.data());
+}
+
+/// Pause at each ownership boundary when an external WDDM recorder is attached.
+#[test]
+#[ignore = "physical compute cancellation and memory replay"]
+fn repeated_post_submission_cancellation_recovers_the_same_pixels() {
+    use std::io::{self, Write};
+    use std::time::Instant;
+    let recording = std::env::var_os("MC_FILTER_MEMORY_CHECKPOINTS").is_some();
+    let checkpoint = |stage: &str| {
+        if recording {
+            println!("gpu-checkpoint {stage}");
+            io::stdout().flush().unwrap();
+            assert!(io::stdin().read_line(&mut String::new()).unwrap() > 0, "memory recorder disconnected at {stage}");
+        }
+    };
+    let executor = NativeFilters::new(true, None);
+    let input = Image::gray(1024, 1024, |x, y| f32::from(((x * 73) ^ (y * 251)) as u16) / 65535.0).with_integer_sampling(true);
+    let passes = [BlurAxis { reach: 7.75, horizontal: true, tile: true }];
+    checkpoint("before-open");
+    let (reference, initial) = executor.execute(&input, &passes, OutputFormat::U16, None).expect("GPU completion required");
+    println!("gpu-cancel-adapter {}", initial.adapter);
+    checkpoint("warm");
+    {
+        let mut slot = executor.device.lock().unwrap();
+        let (device, _) = slot.acquire(true, false).unwrap();
+        for attempt in 1..=8 {
+            let start = Instant::now();
+            let job = device.submit(&input, &passes, 65535, || false).unwrap();
+            assert!(job.dispatches > 0);
+            if attempt == 1 {
+                checkpoint("submitted");
+            }
+            assert!(device.finish(job, start, &input, || true).is_none());
+            if attempt == 1 {
+                checkpoint("drained-one");
+            }
+        }
+    }
+    checkpoint("drained-eight");
+    let (retry, completed) = executor.execute(&input, &passes, OutputFormat::U16, None).unwrap();
+    assert_eq!(completed.adapter, initial.adapter);
+    assert!(completed.dispatches > 0 && retry.data() == reference.data());
+    checkpoint("recovered");
+    drop(executor);
+    checkpoint("closed");
 }
 
 #[test]

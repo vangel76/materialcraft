@@ -73,8 +73,12 @@ pub(crate) async fn cook_node<'a>(
     let mut variables = std::borrow::Cow::Borrowed(graph_variables);
     let mut fixed = std::borrow::Cow::Borrowed(options.literal_inputs.as_slice());
     let mut input_error = None;
-    let defer_values = !node.disabled && matches!(node.def.as_str(), "value_processor" | "pixel_processor") && options.blur_executor.is_some()
-        && node.bindings.is_empty() && node.functions.is_empty() && node.base.functions.is_empty();
+    let defer_values = !node.disabled
+        && matches!(node.def.as_str(), "value_processor" | "pixel_processor")
+        && options.blur_executor.is_some()
+        && node.bindings.is_empty()
+        && node.functions.is_empty()
+        && node.base.functions.is_empty();
     for port in input_ports {
         let connection = prepared.image_edge(node.id, &port.id);
         let source = connection.and_then(|connection| {
@@ -84,7 +88,7 @@ pub(crate) async fn cook_node<'a>(
         });
         input_keys.push(source.as_ref().map_or(0, |(_, key, base)| {
             // Instance ports can inherit their displayed extent from any of the caller's inputs
-            if node.def == "graph_instance" { hash_of(&(key, base.scales_with_parent)) } else { *key }
+            if node.def == "graph_instance" { hash_of(&(key, base.scales_with_parent, base.clipped_size)) } else { *key }
         }));
         let output = source.map(|source| source.0);
 
@@ -155,6 +159,7 @@ pub(crate) async fn cook_node<'a>(
             size: source.size,
             size_underflow: source.size_underflow,
             scales_with_parent: source.scales_with_parent,
+            clipped_size: source.clipped_size,
             dynamic_size: source.dynamic_size,
             bound_size: source.bound_size,
             pixel_size: source.pixel_size,
@@ -278,7 +283,8 @@ pub(crate) async fn cook_node<'a>(
         crate::graph_instance::resolve(registry, package, node).map_or(0, |(source, index, _)| {
             // SBS call sites can expose different names, types and orders for the same source.
             let interface = node.instance.as_ref().map(|instance| (&instance.inputs, &instance.outputs));
-            hash_of(&(reuse.graph_key(registry, source, index), interface))
+            let digest = calls.digests.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(registry, source, index);
+            hash_of(&(digest, interface))
         })
     } else {
         0
@@ -301,7 +307,7 @@ pub(crate) async fn cook_node<'a>(
             (
                 base.dynamic_size,
                 base.bound_size,
-                matches!(node.def.as_str(), "graph_instance" | "fx_map" | "pixel_processor").then_some(base.scales_with_parent),
+                matches!(node.def.as_str(), "graph_instance" | "fx_map" | "pixel_processor").then_some((base.scales_with_parent, base.clipped_size)),
             ),
             base.format,
             base.tiling,
@@ -454,7 +460,16 @@ pub(crate) async fn cook_node<'a>(
     if !node.disabled
         && matches!(node.def.as_str(), "value_processor" | "pixel_processor")
         && let Some((output, execution)) = crate::gpu_function_execution::cook_gpu_function(
-            node.def == "value_processor", &parameters, &bindings, &resident_values, &sources, &image_outputs, &input_formats, [w, h], base, options,
+            node.def == "value_processor",
+            &parameters,
+            &bindings,
+            &resident_values,
+            &sources,
+            &image_outputs,
+            &input_formats,
+            [w, h],
+            base,
+            options,
         )
     {
         if let Some(work) = options.device_work {
@@ -469,7 +484,8 @@ pub(crate) async fn cook_node<'a>(
             base_values,
             parameters,
             outputs: Arc::new(vec![output]),
-            output_bases: (node.def == "pixel_processor" && !resident_values.is_empty()).then_some(Arc::from([crate::ResolvedBaseParameters { bound_image: true, ..base }])),
+            output_bases: (node.def == "pixel_processor" && !resident_values.is_empty())
+                .then_some(Arc::from([crate::ResolvedBaseParameters { bound_image: true, ..base }])),
             error: None,
             ms: (now_ms() - started_ms) as f32,
             key,

@@ -120,17 +120,23 @@ pub fn compile_gpu_function(
     let mut registers: Vec<Register> = Vec::with_capacity(program.instructions.len());
     let mut body = String::new();
     for (index, op) in program.instructions.iter().enumerate() {
-        if op.call.is_some() || !op.control_registers.is_empty()
+        if op.call.is_some()
+            || !op.control_registers.is_empty()
             || !value_scope && (op.pixel_product_sum.is_some() || op.pixel_interval.is_some() || op.reciprocal_factor.is_some())
         {
             return None;
         }
         let kind = ValueType::from_code(op.type_code)?;
-        let name = match &op.value { Some(Value::Text(name)) => name.as_str(), _ => "" };
+        let name = match &op.value {
+            Some(Value::Text(name)) => name.as_str(),
+            _ => "",
+        };
         let id = op.definition.id;
         let inputs = op.inputs.iter().map(|&i| registers.get(i).copied()).collect::<Option<Vec<_>>>()?;
         let read = |slot: usize| Some(format!("r{}", op.inputs.get(slot)?));
-        let (expression, magnitude) = if id.starts_with("get_") && let Some(&(input_kind, magnitude)) = resident.get(name) {
+        let (expression, magnitude) = if id.starts_with("get_")
+            && let Some(&(input_kind, magnitude)) = resident.get(name)
+        {
             if kind != input_kind {
                 return None;
             }
@@ -160,9 +166,16 @@ pub fn compile_gpu_function(
             let settings = op.value.as_ref().map(value_type::integers).transpose().ok()?.unwrap_or([0; 4]);
             let image = usize::try_from(settings[0]).ok()?;
             let (size, image_kind) = images.get(image).copied().flatten()?;
-            if !size.iter().all(u32::is_power_of_two) { return None; }
+            if !size.iter().all(u32::is_power_of_two) {
+                return None;
+            }
             let slot = shader.image(image, size, image_kind)?;
-            let mode = match settings[1] { 0 => 2, 2 => 0, 3 => 1, _ => 3 };
+            let mode = match settings[1] {
+                0 => 2,
+                2 => 0,
+                3 => 1,
+                _ => 3,
+            };
             let maximum = match frame.image_formats.get(image) {
                 Some(OutputFormat::U8) => 255.0_f32,
                 Some(OutputFormat::U16) => 65535.0,
@@ -221,13 +234,15 @@ fn expression(
     let x = read(0)?;
     let result = match (id, rest) {
         ("passthrough", []) if a.kind == kind => (x, a.magnitude),
-        ("abs" | "neg", []) if a.kind == kind && lanes(kind).is_some() => {
-            (if id == "abs" { format!("abs({x})") } else { format!("-{x}") }, a.magnitude)
-        }
+        ("abs" | "neg", []) if a.kind == kind && lanes(kind).is_some() => (if id == "abs" { format!("abs({x})") } else { format!("-{x}") }, a.magnitude),
         ("add" | "sub" | "mul" | "mulscalar", [b]) if a.kind == kind && (b.kind == kind || id == "mulscalar" && b.kind == Float) => {
             let count = lanes(kind)?;
             let y = read(1)?;
-            let operator = match id { "add" => "+", "sub" => "-", _ => "*" };
+            let operator = match id {
+                "add" => "+",
+                "sub" => "-",
+                _ => "*",
+            };
             let magnitude = if operator == "*" { a.magnitude * b.magnitude } else { a.magnitude + b.magnitude };
             if !magnitude.is_finite() || !magnitude.next_up().is_finite() {
                 return None;
@@ -237,26 +252,28 @@ fn expression(
             let arithmetic = format!("{} {operator} {}", convert(&x, count), convert(&y, rhs_lanes));
             (convert(&format!("({arithmetic})"), count), magnitude.next_up())
         }
-        ("min" | "max", [b]) if kind == a.kind && kind == b.kind && lanes(kind).is_some() => {
-            (format!("{id}({x}, {})", read(1)?), a.magnitude.max(b.magnitude))
-        }
+        ("min" | "max", [b]) if kind == a.kind && kind == b.kind && lanes(kind).is_some() => (format!("{id}({x}, {})", read(1)?), a.magnitude.max(b.magnitude)),
         ("swizzle1" | "swizzle2" | "swizzle3" | "swizzle4", []) => {
             let setting = value_type::integers(setting?).ok()?;
             let width = lanes(kind)?;
             let source_width = lanes(a.kind)?;
-            let components = setting.into_iter().take(width).map(|component| {
-                let component = usize::try_from(component).ok()?;
-                if component >= 4 {
-                    return None;
-                }
-                Some(if component >= source_width {
-                    "0.0".into()
-                } else if source_width == 1 {
-                    x.clone()
-                } else {
-                    format!("{x}.{}", "xyzw".chars().nth(component)?)
+            let components = setting
+                .into_iter()
+                .take(width)
+                .map(|component| {
+                    let component = usize::try_from(component).ok()?;
+                    if component >= 4 {
+                        return None;
+                    }
+                    Some(if component >= source_width {
+                        "0.0".into()
+                    } else if source_width == 1 {
+                        x.clone()
+                    } else {
+                        format!("{x}.{}", "xyzw".chars().nth(component)?)
+                    })
                 })
-            }).collect::<Option<Vec<_>>>()?;
+                .collect::<Option<Vec<_>>>()?;
             let swizzle = if width == 1 { components.first()?.clone() } else { format!("vec{width}f({})", components.join(", ")) };
             (swizzle, a.magnitude)
         }
@@ -267,7 +284,14 @@ fn expression(
             (format!("select({}, {}, {x})", read(2)?, read(1)?), b.magnitude.max(c.magnitude))
         }
         ("gt" | "gteq" | "lr" | "lreq" | "eq" | "noteq", [b]) if a.kind == Float && b.kind == Float && kind == Boolean => {
-            let operator = match id { "gt" => ">", "gteq" => ">=", "lr" => "<", "lreq" => "<=", "eq" => "==", _ => "!=" };
+            let operator = match id {
+                "gt" => ">",
+                "gteq" => ">=",
+                "lr" => "<",
+                "lreq" => "<=",
+                "eq" => "==",
+                _ => "!=",
+            };
             (format!("{x} {operator} {}", read(1)?), 1.0)
         }
         ("and" | "or", [b]) if a.kind == Boolean && b.kind == Boolean && kind == Boolean => {

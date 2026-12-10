@@ -109,6 +109,12 @@ pub const MIN_SIZE_LOG2: u32 = 0;
 pub const MAX_SIZE_LOG2: u32 = 13;
 
 impl Graph {
+    /// Identify this copy-on-write snapshot without retaining its nodes, connections or images.
+    /// Any mutable access detaches the graph from existing weak references.
+    pub fn weak_snapshot(&self) -> std::sync::Weak<GraphData> {
+        Arc::downgrade(&self.0)
+    }
+
     /// Round a requested parent dimension up to a supported power of two.
     pub fn parent_size_log2(pixels: u64) -> u32 {
         pixels.clamp(1 << MIN_SIZE_LOG2, 1 << MAX_SIZE_LOG2).next_power_of_two().ilog2()
@@ -329,16 +335,24 @@ impl Graph {
 
     /// Resolve both the allocated dimensions and the portion of the requested size below one texel.
     pub fn resolved_output_size(&self, parent: Option<([u32; 2], [i32; 2])>, evaluated: Option<[i32; 2]>) -> ([u32; 2], [i32; 2]) {
+        let (size, underflow, _) = self.resolved_output_size_with_clipping(parent, evaluated);
+        (size, underflow)
+    }
+
+    /// Resolve the graph size and track axes whose relative size exceeds the texture limit.
+    pub fn resolved_output_size_with_clipping(&self, parent: Option<([u32; 2], [i32; 2])>, evaluated: Option<[i32; 2]>) -> ([u32; 2], [i32; 2], [bool; 2]) {
         let (mode, literal) = self.output_size_setting();
         let size = evaluated.unwrap_or(literal);
         if mode == crate::SizeMode::Absolute {
-            return (size.map(|side| 1 << side.clamp(0, MAX_SIZE_LOG2 as i32)), [0; 2]);
+            return (size.map(|side| 1 << side.clamp(0, MAX_SIZE_LOG2 as i32)), [0; 2], [false; 2]);
         }
+
         let (extent, underflow) = parent.unwrap_or_else(|| (self.parent_size_px(), [0; 2]));
         if size == [0; 2] {
-            return (extent, underflow);
+            return (extent, underflow, [false; 2]);
         }
-        crate::offset_dimensions(extent, underflow, size)
+
+        crate::offset_dimensions_with_clipping(extent, underflow, size)
     }
 }
 

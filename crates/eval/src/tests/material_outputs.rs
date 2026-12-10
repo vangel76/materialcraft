@@ -5,7 +5,9 @@ use materialcraft_nodes::atomic::{BlurAxis, BlurExecution, BlurExecutor, Materia
 use std::any::Any;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
-struct TestExecutor { functions: bool }
+struct TestExecutor {
+    functions: bool,
+}
 
 impl BlurExecutor for TestExecutor {
     fn execute(&self, _: &Image, _: &[BlurAxis], _: OutputFormat, _: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {
@@ -20,7 +22,9 @@ impl BlurExecutor for TestExecutor {
         _: Option<&AtomicBool>,
     ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         use materialcraft_nodes::function::GpuFunctionOutput;
-        if !self.functions { return None; }
+        if !self.functions {
+            return None;
+        }
         assert_eq!(inputs.len(), 1);
         let plane: Arc<dyn MaterialPlane> = match output {
             GpuFunctionOutput::Value => Arc::new(TestValue),
@@ -49,26 +53,34 @@ impl BlurExecutor for TestExecutor {
 
 fn device_stats() -> BlurExecution {
     BlurExecution {
-            adapter: "test".into(),
-            dispatches: 1,
-            input_upload_bytes: 0,
-            reused_input_bytes: 0,
-            readback_bytes: 0,
-            window_uploads: 0,
-            setup_ms: 0.0,
-            encode_ms: 0.0,
-            submit_to_host_ms: 0.0,
-            device_pass_ms: None,
+        adapter: "test".into(),
+        dispatches: 1,
+        input_upload_bytes: 0,
+        reused_input_bytes: 0,
+        readback_bytes: 0,
+        window_uploads: 0,
+        setup_ms: 0.0,
+        encode_ms: 0.0,
+        submit_to_host_ms: 0.0,
+        device_pass_ms: None,
     }
 }
 
 struct TestValue;
 
 impl MaterialPlane for TestValue {
-    fn as_any(&self) -> &dyn Any { self }
-    fn bytes(&self) -> u64 { 16 }
-    fn download(&self) -> Option<Image> { panic!("a device value is not an image") }
-    fn read_value(&self) -> Option<[f32; 4]> { panic!("the pixel consumer must not read the value to the CPU") }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn bytes(&self) -> u64 {
+        16
+    }
+    fn download(&self) -> Option<Image> {
+        panic!("a device value is not an image")
+    }
+    fn read_value(&self) -> Option<[f32; 4]> {
+        panic!("the pixel consumer must not read the value to the CPU")
+    }
 }
 
 struct TestPlane(Image);

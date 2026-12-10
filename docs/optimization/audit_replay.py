@@ -11,7 +11,7 @@ import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from replay import BUILD_NAMES, release_cli, archive_members, command, has_editing_limit, mcp_tools
+from replay import BUILD_NAMES, release_cli, archive_members, command, has_editing_limit, mcp_tools, reference_rows
 
 
 def emit(work, **fields):
@@ -227,7 +227,7 @@ if __name__ == "__main__":
     dest = args.new_directory.resolve()
     dest.mkdir(parents=True, exist_ok=False)
     shutil.copyfile(args.mixed_2k_project, dest / "mixed.mcraft")
-    references = [json.loads(line) for path in args.reference or [] for line in path.read_text().splitlines() if line]
+    references = [row for path in args.reference or [] for row in reference_rows(path)]
     for work in args.work:
         result = {"inspection": inspect_replay, "bitmap": bitmap_replay, "pressure": pressure_replay, "linked": linked_layout_replay}[work](cli, dest)
         if not args.reference or work == "pressure":

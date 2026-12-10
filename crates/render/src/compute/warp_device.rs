@@ -8,7 +8,7 @@ use craft_texture::{
 };
 use materialcraft_nodes::atomic::{BlurExecution, GrayFilter};
 use std::time::Instant;
-use wgpu::{BufferUsages as Usage, util::DeviceExt};
+use wgpu::BufferUsages as Usage;
 
 fn shared_filter(filter: GrayFilter) -> Option<SharedFilter> {
     let precision = match super::maximum_level(filter.destination())? {
@@ -121,11 +121,7 @@ impl BlurDevice {
                 u32::from(tile[0]) | (u32::from(tile[1]) << 1),
                 pass.filter.precision().maximum(),
             ];
-            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Grayscale filter settings"),
-                usage: Usage::UNIFORM,
-                contents: bytemuck::cast_slice(&settings),
-            });
+            let uniform = super::initialized_buffer(device, "Grayscale filter settings", Usage::UNIFORM, bytemuck::cast_slice(&settings))?;
             let bound = [&uniform, buffers.get(a)?, buffers.get(b)?, buffers.get(pass.destination)?, &self.normalized];
             let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(entry),
