@@ -37,7 +37,7 @@ fn cook_fx_map(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_
             continue;
         }
         let value = (1.0 - radius) * stamp.u_tint.w;
-        if bitcast<u32>(stamp.v_add.w) != 0u {
+        if stamp.v_add.w != 0.0 {
             result += value;
         } else {
             result = max(result, value);

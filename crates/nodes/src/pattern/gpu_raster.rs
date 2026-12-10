@@ -45,7 +45,7 @@ impl<'a> RasterPlan<'a> {
             y_step.to_bits(),
             y_row.to_bits(),
             y_base.to_bits(),
-            u32::from(additive),
+            f32::from(additive).to_bits(),
         ]);
         for y in top / TILE_SIDE..bottom.div_ceil(TILE_SIDE) {
             for x in left / TILE_SIDE..right.div_ceil(TILE_SIDE) {
