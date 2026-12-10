@@ -22,6 +22,33 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+// A packed host allocation still uses four bytes per channel on this compute device
+fn plane_bytes(image: &Image) -> usize {
+    image.width() as usize * image.height() as usize * image.kind().channels() * size_of::<f32>()
+}
+
+fn upload_plane(device: &wgpu::Device, label: &'static str, image: &Image) -> Option<wgpu::Buffer> {
+    use wgpu::BufferUsages as Usage;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: plane_bytes(image) as u64,
+        usage: Usage::STORAGE | Usage::COPY_SRC,
+        mapped_at_creation: true,
+    });
+    {
+        let mut mapped = buffer.slice(..).get_mapped_range_mut().ok()?;
+        let mut offset = 0;
+        image.visit_float_samples(|samples| {
+            let bytes = bytemuck::cast_slice(samples);
+            let end = offset + bytes.len();
+            mapped.slice(offset..end).copy_from_slice(bytes);
+            offset = end;
+        });
+    }
+    buffer.unmap();
+    Some(buffer)
+}
+
 // Cap the base plane separately from device binding limits. A job also owns a mip chain,
 // its output and a readback; an adjacent filter may have one previous output on device
 const MAX_PLANE_BYTES: usize = 64 << 20;
@@ -47,7 +74,7 @@ impl BlurExecutor for NativeFilters {
             || !w.is_power_of_two()
             || !h.is_power_of_two()
             || w.max(h) > craft_texture::MAX_SIDE
-            || size_of_val(image.data()) > MAX_PLANE_BYTES
+            || plane_bytes(image) > MAX_PLANE_BYTES
             || passes.is_empty()
             || !passes.iter().all(|axis| axis.supports_normalized_window(if axis.horizontal { w } else { h }))
         {
@@ -66,7 +93,7 @@ impl BlurExecutor for NativeFilters {
                     && image.width().is_power_of_two()
                     && image.height().is_power_of_two()
                     && image.width().max(image.height()) <= craft_texture::MAX_SIDE
-                    && size_of_val(image.data()) <= MAX_PLANE_BYTES
+                    && plane_bytes(image) <= MAX_PLANE_BYTES
             })
             || !sampling.step.iter().all(|v| v.is_finite())
         {
@@ -112,7 +139,7 @@ impl BlurExecutor for NativeFilters {
             || !grid.width().is_power_of_two()
             || !grid.height().is_power_of_two()
             || grid.width().max(grid.height()) > craft_texture::MAX_SIDE
-            || size_of_val(grid.data()) > MAX_PLANE_BYTES
+            || plane_bytes(grid) > MAX_PLANE_BYTES
             || !inputs.iter().all(|image| image.is_gray() && image.integer_sampling() && (image.width(), image.height()) == (grid.width(), grid.height()))
         {
             return None;

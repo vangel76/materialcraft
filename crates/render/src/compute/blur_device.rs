@@ -1,8 +1,7 @@
 use super::{blur_submission::BlurSubmission, blur_windows::BlurWindows};
 use craft_gpu_device::{Opened, Preference, Request};
-use craft_texture::{Image, Kind};
+use craft_texture::{Image, ImageBacking, Kind};
 use materialcraft_nodes::atomic::{BlurAxis, BlurExecution};
-use std::sync::{Arc, Weak};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 
@@ -48,8 +47,8 @@ pub(super) struct BlurDevice {
     pub(super) switch_pipeline: Option<wgpu::ComputePipeline>,
     pub(super) fx_map_pipeline: Option<wgpu::ComputePipeline>,
     pub(super) pixel_pipeline: Option<(String, wgpu::ComputePipeline)>,
-    last: Option<(Weak<Vec<f32>>, wgpu::Buffer)>,
-    warp_inputs: Vec<(Weak<Vec<f32>>, wgpu::Buffer)>,
+    last: Option<(ImageBacking, wgpu::Buffer)>,
+    warp_inputs: Vec<(ImageBacking, wgpu::Buffer)>,
 }
 
 impl BlurDevice {
@@ -129,24 +128,22 @@ impl BlurDevice {
     }
 
     pub(super) fn resident(&self, image: &Image) -> Option<&wgpu::Buffer> {
-        let backing = Arc::downgrade(image.shared_data());
-        self.last.iter().chain(&self.warp_inputs).find(|(owner, _)| owner.ptr_eq(&backing)).map(|(_, buffer)| buffer)
+        self.last.iter().chain(&self.warp_inputs).find(|(owner, _)| owner.matches(image)).map(|(_, buffer)| buffer)
     }
 
     pub(super) fn remember_warp_inputs(&mut self, source: (&Image, wgpu::Buffer), map: (&Image, wgpu::Buffer)) {
         // The executor already bounds each input plane. Keep the last distinct pair for the next warp at any eligible size
         self.warp_inputs.clear();
         for (image, buffer) in [source, map] {
-            let backing = Arc::downgrade(image.shared_data());
-            if self.warp_inputs.iter().all(|(owner, _)| !owner.ptr_eq(&backing)) {
-                self.warp_inputs.push((backing, buffer));
+            if self.warp_inputs.iter().all(|(owner, _)| !owner.matches(image)) {
+                self.warp_inputs.push((image.backing(), buffer));
             }
         }
     }
 
     pub(super) fn release_expired_inputs(&mut self) {
-        self.warp_inputs.retain(|(owner, _)| owner.strong_count() > 0);
-        if self.last.as_ref().is_some_and(|(owner, _)| owner.strong_count() == 0) {
+        self.warp_inputs.retain(|(owner, _)| owner.is_live());
+        if self.last.as_ref().is_some_and(|(owner, _)| !owner.is_live()) {
             self.last = None;
         }
     }
@@ -173,7 +170,7 @@ impl BlurDevice {
         };
         let submitted = job.submitted;
         let (stored, buffer, device_pass_ms) = job.finish(&self.opened, width, height, kind, cancelled)?;
-        self.last = Some((Arc::downgrade(stored.shared_data()), buffer));
+        self.last = Some((stored.backing(), buffer));
         stats.device_pass_ms = device_pass_ms;
         stats.submit_to_host_ms = submitted.elapsed().as_secs_f64() * 1000.0;
         Some((stored, stats))

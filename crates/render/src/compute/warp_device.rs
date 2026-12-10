@@ -2,10 +2,24 @@ use super::{
     blur_device::{BlurDevice, WORKGROUP_SIDE},
     blur_submission::BlurSubmission,
 };
-use craft_texture::Image;
+use craft_texture::{
+    Image, ImageBacking,
+    filters::{FilterPlan, GrayFilter as SharedFilter, Precision},
+};
 use materialcraft_nodes::atomic::{BlurExecution, GrayFilter};
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::time::Instant;
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
+
+fn shared_filter(filter: GrayFilter) -> Option<SharedFilter> {
+    let precision = match super::maximum_level(filter.destination())? {
+        255 => Precision::U8,
+        _ => Precision::U16,
+    };
+    Some(match filter {
+        GrayFilter::DirectionalWarp { source, map, sampling } => SharedFilter::Warp { source, map, uv_step: sampling.step, repeat: sampling.tiling, precision },
+        GrayFilter::Switch { foreground, background, opacity, .. } => SharedFilter::Blend { foreground, background, opacity, precision },
+    })
+}
 
 impl BlurDevice {
     pub(super) fn filters(&mut self, inputs: &[&Image], filters: &[GrayFilter], grid: &Image, cancelled: &dyn Fn() -> bool) -> Option<(Image, BlurExecution)> {
@@ -13,8 +27,8 @@ impl BlurDevice {
         self.release_expired_inputs();
         let device = &self.opened.device;
         let limits = device.limits();
-        let plane_bytes = size_of_val(grid.data()) as u64;
-        let largest = inputs.iter().fold(plane_bytes, |largest, image| largest.max(size_of_val(image.data()) as u64));
+        let plane_bytes = super::plane_bytes(grid) as u64;
+        let largest = inputs.iter().fold(plane_bytes, |largest, image| largest.max(super::plane_bytes(image) as u64));
         if filters.is_empty()
             || largest > limits.max_buffer_size.min(limits.max_storage_buffer_binding_size)
             || grid.width().max(grid.height()).div_ceil(WORKGROUP_SIDE) > limits.max_compute_workgroups_per_dimension
@@ -23,54 +37,41 @@ impl BlurDevice {
             return None;
         }
 
-        let mut uses = vec![0usize; inputs.len().checked_add(filters.len())?];
-        for (index, filter) in filters.iter().enumerate() {
-            super::maximum_level(filter.destination())?;
-            match filter {
-                GrayFilter::DirectionalWarp { sampling, .. } if !sampling.step.iter().all(|v| v.is_finite()) => return None,
-                GrayFilter::Switch { opacity, .. } if !(0.0..=1.0).contains(opacity) => return None,
-                _ => {}
-            }
-            for slot in filter.inputs() {
-                if slot >= inputs.len() + index {
-                    return None;
-                }
-                uses[slot] += 1;
-            }
+        let operations: Vec<_> = filters.iter().copied().map(shared_filter).collect::<Option<_>>()?;
+        let plan = FilterPlan::new(inputs.len(), &operations, inputs.len().checked_add(operations.len())?.checked_sub(1)?)?;
+        // Bound native scratch as before. The shared plan assigns a plane again only after its last read
+        const SCRATCH_BYTES: u64 = 4 * super::MAX_PLANE_BYTES as u64;
+        if plane_bytes.checked_mul(plan.working_planes() as u64)? > SCRATCH_BYTES {
+            return None;
         }
 
         let mut input_upload_bytes = 0;
         let mut reused_input_bytes = 0;
-        let mut buffers: Vec<Option<wgpu::Buffer>> = Vec::with_capacity(uses.len());
-        let mut distinct = HashMap::new();
+        let mut buffers: Vec<wgpu::Buffer> = Vec::with_capacity(inputs.len() + plan.working_planes());
+        let mut distinct: Vec<(ImageBacking, usize)> = Vec::new();
         for (index, image) in inputs.iter().enumerate() {
-            let backing = Arc::as_ptr(image.shared_data());
-            if let Some(&prior) = distinct.get(&backing) {
-                let alias: &Option<wgpu::Buffer> = buffers.get(prior)?;
-                buffers.push(alias.clone());
+            if let Some((_, prior)) = distinct.iter().find(|(backing, _)| backing.matches(image)) {
+                buffers.push(buffers.get(*prior)?.clone());
                 continue;
             }
+
             // Admit as much distinct source storage as the two largest supported warp planes
-            if input_upload_bytes + reused_input_bytes + size_of_val(image.data()) as u64 > 2 * super::MAX_PLANE_BYTES as u64 {
+            let bytes = super::plane_bytes(image) as u64;
+            if input_upload_bytes + reused_input_bytes + bytes > 2 * super::MAX_PLANE_BYTES as u64 {
                 return None;
             }
-            distinct.insert(backing, index);
+            distinct.push((image.backing(), index));
             let input = if let Some(existing) = self.resident(image) {
                 reused_input_bytes += existing.size();
                 existing.clone()
             } else {
-                // Some adapters flush subnormal samples before applying displacement or opacity
-                if !image.data().iter().all(|v| v.to_bits() <= 1.0_f32.to_bits() && !v.is_subnormal()) || cancelled() {
+                if cancelled() || !image.is_portable_unorm() {
                     return None;
                 }
-                input_upload_bytes += size_of_val(image.data()) as u64;
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Grayscale filter input"),
-                    usage: Usage::STORAGE | Usage::COPY_SRC,
-                    contents: bytemuck::cast_slice(image.data()),
-                })
+                input_upload_bytes += bytes;
+                super::upload_plane(device, "Grayscale filter input", image)?
             };
-            buffers.push(Some(input));
+            buffers.push(input);
         }
 
         let buffer = |label, size, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
@@ -78,19 +79,16 @@ impl BlurDevice {
         let queries = (timestamps_fit && device.features().contains(wgpu::Features::TIMESTAMP_QUERY))
             .then(|| device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("Filter timestamps"), ty: wgpu::QueryType::Timestamp, count: 2 }));
         let mut encoder = device.create_command_encoder(&Default::default());
-        let mut free = Vec::new();
-        let mut scratch_bytes = 0;
-        // A wide group can fall back to ordinary evaluation when its live planes exceed the working budget
-        const SCRATCH_BYTES: u64 = 4 * super::MAX_PLANE_BYTES as u64;
-        for (index, filter) in filters.iter().copied().enumerate() {
+        buffers.extend((0..plan.working_planes()).map(|_| buffer("Grayscale filter plane", plane_bytes, Usage::STORAGE | Usage::COPY_SRC)));
+        for (index, pass) in plan.passes().iter().enumerate() {
             if cancelled() {
                 return None;
             }
-            let [a, b] = filter.inputs();
-            let source = inputs.get(a).copied().unwrap_or(grid);
-            let (entry, pipeline, step, tile) = match filter {
-                GrayFilter::DirectionalWarp { sampling, .. } => ("warp", &mut self.warp_pipeline, sampling.step, sampling.tiling),
-                GrayFilter::Switch { opacity, .. } => ("blend_switch", &mut self.switch_pipeline, [opacity, 0.0], [false; 2]),
+            let [a, b] = pass.sources;
+            let source = inputs.get(pass.filter.inputs()[0]).copied().unwrap_or(grid);
+            let (entry, pipeline, step, tile) = match pass.filter {
+                SharedFilter::Warp { uv_step, repeat, .. } => ("warp", &mut self.warp_pipeline, uv_step, repeat),
+                SharedFilter::Blend { opacity, .. } => ("blend_switch", &mut self.switch_pipeline, [opacity, 0.0], [false; 2]),
             };
             let pipeline = pipeline.get_or_insert_with(|| {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -108,15 +106,6 @@ impl BlurDevice {
                     cache: None,
                 })
             });
-            let output = if let Some(available) = free.pop() {
-                available
-            } else {
-                scratch_bytes += plane_bytes;
-                if scratch_bytes > SCRATCH_BYTES {
-                    return None;
-                }
-                buffer("Grayscale filter plane", plane_bytes, Usage::STORAGE | Usage::COPY_SRC)
-            };
             let settings = [
                 source.width(),
                 source.height(),
@@ -125,21 +114,21 @@ impl BlurDevice {
                 step[0].to_bits(),
                 step[1].to_bits(),
                 u32::from(tile[0]) | (u32::from(tile[1]) << 1),
-                super::maximum_level(filter.destination())?,
+                pass.filter.precision().maximum(),
             ];
             let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Grayscale filter settings"),
                 usage: Usage::UNIFORM,
                 contents: bytemuck::cast_slice(&settings),
             });
-            let bound = [&uniform, buffers[a].as_ref()?, buffers[b].as_ref()?, &output, &self.normalized];
+            let bound = [&uniform, buffers.get(a)?, buffers.get(b)?, buffers.get(pass.destination)?, &self.normalized];
             let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(entry),
                 layout: &pipeline.get_bind_group_layout(0),
                 entries: &std::array::from_fn::<_, 5, _>(|slot| wgpu::BindGroupEntry { binding: slot as u32, resource: bound[slot].as_entire_binding() }),
             });
             let first = (index == 0).then_some(0);
-            let last = (index + 1 == filters.len()).then_some(1);
+            let last = (index + 1 == plan.passes().len()).then_some(1);
             let timestamp_writes = queries.as_ref().filter(|_| first.is_some() || last.is_some()).map(|query_set| wgpu::ComputePassTimestampWrites {
                 query_set,
                 beginning_of_pass_write_index: first,
@@ -151,16 +140,8 @@ impl BlurDevice {
                 pass.set_bind_group(0, &bindings, &[]);
                 pass.dispatch_workgroups(grid.width().div_ceil(WORKGROUP_SIDE), grid.height().div_ceil(WORKGROUP_SIDE), 1);
             }
-
-            buffers.push(Some(output));
-            for slot in [a, b] {
-                uses[slot] -= 1;
-                if slot >= inputs.len() && uses[slot] == 0 {
-                    free.push(buffers[slot].take()?);
-                }
-            }
         }
-        let output = buffers.pop()??;
+        let output = buffers.get(plan.output())?.clone();
         let timestamp_bytes = if queries.is_some() { 2 * wgpu::QUERY_SIZE as u64 } else { 0 };
         let readback = buffer("Grayscale filter readback", plane_bytes + timestamp_bytes, Usage::MAP_READ | Usage::COPY_DST);
         encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, plane_bytes);
@@ -172,13 +153,13 @@ impl BlurDevice {
         if cancelled() || self.opened.health.fault().is_some() {
             return None;
         }
-        let dispatches = u32::try_from(filters.len()).ok()?;
+        let dispatches = u32::try_from(plan.passes().len()).ok()?;
         let submitted = Instant::now();
         let index = self.opened.queue.submit([encoder.finish()]);
         let job = BlurSubmission { plane_bytes, submitted, dispatches, input_upload_bytes, reused_input_bytes, window_uploads: 0, index, readback, output };
         let result = self.finish(job, start, [grid.width(), grid.height()], grid.kind(), cancelled)?;
         if let [first, second] = inputs {
-            self.remember_warp_inputs((first, buffers[0].take()?), (second, buffers[1].take()?));
+            self.remember_warp_inputs((first, buffers[0].clone()), (second, buffers[1].clone()));
         }
         Some(result)
     }
