@@ -138,10 +138,10 @@ impl GrayFilterGraph {
         let start = crate::now_ms();
         let (image, stats) = options.blur_executor?.gray_filters(&inputs, &self.filters, options.cancel)?;
         if let Some(work) = options.device_work {
-            work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record_filters(&self.filters, &stats);
+            work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record_filters(self.inputs.len(), &self.filters, &stats);
         }
         if let Some(progress) = options.gpu_progress {
-            progress.fetch_add(self.filters.len(), std::sync::atomic::Ordering::Relaxed);
+            progress.fetch_add(stats.dispatches as usize, std::sync::atomic::Ordering::Relaxed);
         }
         self.result.outputs = Arc::new(vec![NodeOutput::Image(image)]);
         self.result.cached = false;
