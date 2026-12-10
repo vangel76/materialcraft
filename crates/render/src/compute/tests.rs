@@ -368,3 +368,43 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
 
     assert!(failures.is_empty(), "CPU/GPU differences (pattern, rotation, variation, pixel, U16 codes): {failures:?}");
 }
+
+#[test]
+#[ignore = "requires an admitted compute adapter"]
+fn gray_filter_plan_reuses_packed_inputs_without_expanding_host_storage() {
+    let executor = NativeFilters { force: true, device: Mutex::default() };
+    let packed = |stride: u16| {
+        let codes = (0_u16..4096).map(|i| i.wrapping_mul(stride)).collect();
+        Image::from_unorm16(64, 64, Kind::Gray, codes, &craft_texture::Limits::default()).unwrap()
+    };
+    let foreground = packed(17);
+    let background = packed(113);
+    let input_bytes = foreground.storage_bytes() + background.storage_bytes();
+    let filters = [
+        GrayFilter::Switch { foreground: 0, background: 1, opacity: 0.25, destination: OutputFormat::U16 },
+        GrayFilter::Switch { foreground: 2, background: 1, opacity: 0.75, destination: OutputFormat::U16 },
+    ];
+    let store = |image| output_precision::apply(image, OutputFormat::U16);
+    let first = store(Image::gray(64, 64, |x, y| {
+        let a = foreground.get_gray(i64::from(x), i64::from(y), false);
+        let b = background.get_gray(i64::from(x), i64::from(y), false);
+        b.mul_add(0.75, a * 0.25)
+    }));
+    let expected = store(Image::gray(64, 64, |x, y| {
+        let a = first.get_gray(i64::from(x), i64::from(y), false);
+        let b = background.get_gray(i64::from(x), i64::from(y), false);
+        b.mul_add(0.25, a * 0.75)
+    }));
+
+    let inputs = [&foreground, &background];
+    let (actual, cold) = executor.gray_filters(&inputs, &filters, None).unwrap();
+    let (again, warm) = executor.gray_filters(&inputs, &filters, None).unwrap();
+
+    assert_eq!(cold.dispatches, 2);
+    assert_eq!(cold.readback_bytes, 64 * 64 * 4);
+    assert_eq!(warm.input_upload_bytes, 0);
+    assert_eq!(warm.reused_input_bytes, cold.input_upload_bytes);
+    assert_eq!(foreground.storage_bytes() + background.storage_bytes(), input_bytes);
+    assert_eq!(actual, expected);
+    assert_eq!(again, expected);
+}
