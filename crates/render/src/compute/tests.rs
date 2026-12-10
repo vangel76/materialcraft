@@ -281,9 +281,13 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
     let def = find("fx_map").unwrap();
     let mut failures = Vec::new();
 
-    for pattern in 2..=19 {
+    for pattern in 2..=20 {
         let mixed = pattern == 19;
-        for (rotation, variation, blend) in [(0.0, 0.41, 0), (0.1375, 0.71, 2), (0.25, 1.0, 0)] {
+        let hard_center = pattern == 20;
+        let cases = if hard_center { &[(0.0, 1.0, 0), (0.1375, 1.0, 0)][..] } else { &[(0.0, 0.41, 0), (0.1375, 0.71, 2), (0.25, 1.0, 0)] };
+        for &(rotation, variation, blend) in cases {
+            let (width, height, size, offset, tile) =
+                if hard_center { (32, 32, [0.125; 2], [-0.453125, 0.0], false) } else { (128, 64, [0.73, 0.81], [0.33, -0.07], true) };
             let mut graph = PatternGraph::with_root(PatternNodeKind::Quadrant);
             if mixed {
                 for (slot, pattern) in [2, 6, 9, 18].into_iter().enumerate() {
@@ -300,9 +304,18 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
                 }
             }
             graph.nodes[0].parameters = BTreeMap::from([
-                ("patterntype".into(), Value::Int(if mixed { 17 } else { pattern })),
-                ("patternsize".into(), Value::Float2([0.73, 0.81])),
-                ("frameoffset".into(), Value::Float2([0.33, -0.07])),
+                (
+                    "patterntype".into(),
+                    Value::Int(if mixed {
+                        17
+                    } else if hard_center {
+                        12
+                    } else {
+                        pattern
+                    }),
+                ),
+                ("patternsize".into(), Value::Float2(size)),
+                ("frameoffset".into(), Value::Float2(offset)),
                 ("patternrotation".into(), Value::Float(rotation)),
                 ("patternsuppl".into(), Value::Float(variation)),
                 ("blendingmode".into(), Value::Int(blend)),
@@ -312,13 +325,13 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
                 def,
                 &BTreeMap::from([("pattern".into(), Value::PatternGraph(Box::new(graph))), ("background".into(), Value::Float4([0.07; 4]))]),
             );
-            let vars = BTreeMap::from([("$tiling".into(), Value::Int(3))]);
+            let vars = BTreeMap::from([("$tiling".into(), Value::Int(if tile { 3 } else { 0 }))]);
             let ctx = CookContext {
-                w: 128,
-                h: 64,
+                w: width,
+                h: height,
                 seed: 1,
                 format: OutputFormat::U16,
-                tile: true,
+                tile,
                 inputs: &[],
                 input_formats: &[],
                 params: &params,
@@ -327,7 +340,8 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
             };
             let reference = output_precision::apply((def.cook)(&ctx).unwrap().remove(0), ctx.format);
             let (actual, _, stats) = materialcraft_nodes::pattern::cook_with_executor(&ctx, &[], false, ctx.format, Some(&executor), None).unwrap();
-            assert!(reference.data().iter().any(|&pixel| pixel != reference.data()[0]), "empty test for {pattern}/{rotation}/{variation}");
+            let draws = reference.data().iter().any(|&pixel| pixel != reference.data()[0]);
+            assert_eq!(draws, pattern != 10 || variation < 1.0, "test coverage for {pattern}/{rotation}/{variation}");
             assert_eq!(stats.map(|stats| stats.dispatches), Some(1), "GPU path for {pattern}/{rotation}/{variation}");
             let code = |sample: f32| (sample * 65535.0).round() as u32;
             let (pixel, maximum) = actual

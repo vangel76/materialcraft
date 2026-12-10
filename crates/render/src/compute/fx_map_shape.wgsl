@@ -30,7 +30,7 @@ fn wave_coverage(x: f32, cycles: f32) -> f32 {
     return 0.5 * wave + 0.5;
 }
 
-fn shape_coverage(pattern: u32, u: f32, v: f32, radius_squared: f32, variation: f32, extra: f32) -> f32 {
+fn shape_coverage(pattern: u32, u: f32, v: f32, radius_squared: f32, variation: f32, extra: f32, positive_u: bool) -> f32 {
     let radial = max(0.0, 1.0 - radius_squared);
     switch pattern {
         case 2u, 3u: { return 1.0; }
@@ -52,7 +52,12 @@ fn shape_coverage(pattern: u32, u: f32, v: f32, radius_squared: f32, variation: 
         }
         case 10u: { return (u + 1.0) * 0.5 * (1.0 - max(0.0, variation)); }
         case 11u: { return radial * wave_coverage(u, extra); }
-        case 12u: { return bell(radius_squared) * descending_fade(u, extra); }
+        case 12u: {
+            if extra == 0.0 {
+                return select(bell(radius_squared), 0.0, positive_u);
+            }
+            return bell(radius_squared) * descending_fade(u, extra);
+        }
         case 13u: {
             let taper = 1.0 - abs(u);
             return bell(radius_squared) * (taper * taper);

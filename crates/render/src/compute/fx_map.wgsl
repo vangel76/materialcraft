@@ -65,7 +65,7 @@ fn cook_fx_map(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_
             fma(offset.x, stamp.u_tint.x, fma(offset.y, stamp.u_tint.y, stamp.u_tint.z)),
             fma(offset.x, stamp.v_add.x, fma(offset.y, stamp.v_add.y, stamp.v_add.z))
         );
-        let aligned = stamp.shape.w != 0u;
+        let aligned = (stamp.shape.w & 1u) != 0u;
         if !aligned && any(abs(local) > vec2<f32>(1.0)) {
             continue;
         }
@@ -77,7 +77,16 @@ fn cook_fx_map(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_
             continue;
         }
         let variation = bitcast<f32>(stamp.shape.y);
-        let coverage = shape_coverage(pattern, uv.x, uv.y, radius_squared, variation, bitcast<f32>(stamp.shape.z));
+        let half_bell_span = stamp.shape.w >> 1u;
+        var positive_u = uv.x > 0.0;
+        if half_bell_span != 0u {
+            let column = id.x - stamp.bounds.x;
+            let row = id.y - stamp.bounds.y;
+            let start = bins[groups.x * groups.y] + half_bell_span - 1u;
+            let span = bins[start + row * 2u + (column & 1u)];
+            positive_u = (column >> 1u) >= (span & 65535u) && (column >> 1u) < (span >> 16u);
+        }
+        let coverage = shape_coverage(pattern, uv.x, uv.y, radius_squared, variation, bitcast<f32>(stamp.shape.z), positive_u);
         var value = coverage * stamp.u_tint.w;
         if pattern == 17u || pattern == 18u {
             value = fma(coverage, stamp.u_tint.w, variation);

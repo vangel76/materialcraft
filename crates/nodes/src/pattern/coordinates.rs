@@ -103,6 +103,42 @@ impl PixelPlanes {
         })
     }
 
+    /// Exact positive-u spans for the hard center of a Half bell.
+    pub fn positive_u(&self, y: u32, left: u32, right: u32) -> [u32; 2] {
+        let row = self.unclipped_row(y);
+        std::array::from_fn(|lane| {
+            let lane = lane as u32;
+            let count = (right - left).saturating_sub(lane).div_ceil(2);
+            if count == 0 {
+                return 0;
+            }
+
+            // The plane is monotone within each interpolation lane
+            let positive = |index| row(left + lane + 2 * index)[0] > 0.0;
+            let first = positive(0_u32);
+            let last = positive(count - 1);
+            let (mut lo, mut hi) = (0, count);
+            if first != last {
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if positive(mid) == first {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+            }
+
+            let (start, end) = match (first, last) {
+                (true, true) => (0, count),
+                (true, false) => (0, lo),
+                (false, true) => (lo, count),
+                (false, false) => (0, 0),
+            };
+            start | (end << 16)
+        })
+    }
+
     pub fn is_aligned(&self) -> bool {
         matches!(self.mapping, Mapping::Aligned { .. })
     }
