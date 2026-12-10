@@ -8,7 +8,11 @@ use crate::{
 };
 use craft_texture::{Image, Kind};
 use materialcraft_core::{Node, OutputFormat, Package, Value};
-use materialcraft_nodes::{CookContext, GraphVariables, atomic::{MaterialImage, MaterialInput, MaterialPass}, find};
+use materialcraft_nodes::{
+    CookContext, GraphVariables,
+    atomic::{MaterialImage, MaterialInput, MaterialPass},
+    find,
+};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -333,13 +337,21 @@ pub(crate) async fn cook_node<'a>(
 
     let started_ms = now_ms();
     if !node.disabled
-        && matches!(node.def.as_str(), "blend" | "gradient_map" | "normal")
+        && matches!(node.def.as_str(), "blend" | "gradient_map" | "normal" | "blur" | "levels" | "uniform")
         && let Some(executor) = options.blur_executor
         && let Some(definition) = definition
     {
         let context = CookContext {
-            input_formats: &input_formats, format: base.format, w, h, seed, tile,
-            inputs: &[], params: &parameters, resource: &|_| None, vars: &bindings,
+            input_formats: &input_formats,
+            format: base.format,
+            w,
+            h,
+            seed,
+            tile,
+            inputs: &[],
+            params: &parameters,
+            resource: &|_| None,
+            vars: &bindings,
         };
         if let Some((pass, kind)) = MaterialPass::prepare(&node.def, &context, &sources)
             && let Some((plane, execution)) = executor.material_pass(&pass, &sources, [w, h], kind, base.format, options.cancel)
@@ -354,20 +366,40 @@ pub(crate) async fn cook_node<'a>(
             let fallback_parameters = parameters.clone();
             let opacity_can_change = dynamic_blend_opacity && node.def == "blend";
             let format = base.format;
+            let fallback_variables: BTreeMap<String, Value> =
+                ["$pixelsize", "$tiling"].into_iter().filter_map(|name| variables.get(name).map(|value| (name.into(), value.clone()))).collect();
             let image = MaterialImage::new([w, h], kind, plane, move || {
-                let images = fallback_inputs.iter().map(|slot| slot.as_ref().and_then(|(output, format)| output.texture(*format)).map(|(image, _)| image.clone())).collect::<Vec<_>>();
-                let variables = BTreeMap::new();
+                let images = fallback_inputs
+                    .iter()
+                    .map(|slot| slot.as_ref().and_then(|(output, format)| output.texture(*format)).map(|(image, _)| image.clone()))
+                    .collect::<Vec<_>>();
                 let context = CookContext {
-                    input_formats: &input_formats, format, w, h, seed, tile,
-                    inputs: &images, params: &fallback_parameters, resource: &|_| None, vars: &variables,
+                    input_formats: &input_formats,
+                    format,
+                    w,
+                    h,
+                    seed,
+                    tile,
+                    inputs: &images,
+                    params: &fallback_parameters,
+                    resource: &|_| None,
+                    vars: &fallback_variables,
                 };
                 let result = if opacity_can_change { materialcraft_nodes::atomic::blend_with_opacity(&context, true) } else { (definition.cook)(&context) };
                 result.ok()?.into_iter().next().map(|image| crate::output_precision::apply(image, format))
             });
             inspection_parameters(node, &mut parameters);
             let result = NodeResult {
-                base, base_values, parameters, outputs: Arc::new(vec![NodeOutput::Device(Arc::new(image))]),
-                output_bases: None, error: None, ms: (now_ms() - started_ms) as f32, key, cached: false, gpu: Some(Arc::new(execution)),
+                base,
+                base_values,
+                parameters,
+                outputs: Arc::new(vec![NodeOutput::Device(Arc::new(image))]),
+                output_bases: None,
+                error: None,
+                ms: (now_ms() - started_ms) as f32,
+                key,
+                cached: false,
+                gpu: Some(Arc::new(execution)),
             };
             reuse.record(&result);
             return result;
@@ -386,18 +418,30 @@ pub(crate) async fn cook_node<'a>(
         };
         inspection_parameters(node, &mut parameters);
         let result = NodeResult {
-            base, base_values, parameters, outputs: Arc::new(vec![image]),
-            output_bases: None, error: None, ms: (now_ms() - started_ms) as f32, key, cached: false, gpu: None,
+            base,
+            base_values,
+            parameters,
+            outputs: Arc::new(vec![image]),
+            output_bases: None,
+            error: None,
+            ms: (now_ms() - started_ms) as f32,
+            key,
+            cached: false,
+            gpu: None,
         };
         reuse.record(&result);
         return result;
     }
 
-    let mut inputs: Vec<_> = sources.iter().copied().map(|image| match image {
-        Some(MaterialInput::Host(image)) => Some(image.clone()),
-        Some(MaterialInput::Device(image)) if !node.disabled => materialize(image, options).cloned(),
-        _ => None,
-    }).collect();
+    let mut inputs: Vec<_> = sources
+        .iter()
+        .copied()
+        .map(|image| match image {
+            Some(MaterialInput::Host(image)) => Some(image.clone()),
+            Some(MaterialInput::Device(image)) if !node.disabled => materialize(image, options).cloned(),
+            _ => None,
+        })
+        .collect();
     if !node.disabled && sources.iter().zip(&inputs).any(|(source, host)| source.is_some() && host.is_none()) {
         return fail("material input could not be read".into(), key);
     }
@@ -632,7 +676,9 @@ pub(crate) async fn cook_node<'a>(
 fn materialize<'a>(image: &'a MaterialImage, options: &Options<'_>) -> Option<&'a Image> {
     let host = image.host()?;
     let bytes = image.take_download_bytes();
-    if bytes != 0 && let Some(work) = options.device_work {
+    if bytes != 0
+        && let Some(work) = options.device_work
+    {
         let mut work = work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         work.readback_bytes = work.readback_bytes.saturating_add(bytes);
     }

@@ -21,30 +21,8 @@ pub(super) fn definition() -> NodeDefinition {
 
 fn levels(context: &CookContext) -> CookResult {
     let image = resized_input(context, 0, InputResize::Levels).unwrap_or_else(|| Image::filled(context.w, context.h, Kind::Gray, [0.0; 4]));
-    let control = |name| {
-        if image.is_gray()
-            && let Some(Value::Float(level)) = context.value(name)
-        {
-            return [*level; 4];
-        }
-        let rgba = context.v4(name);
-        if image.is_gray() { [(rgba[0] + rgba[1] + rgba[2]) / 3.0; 4] } else { rgba }
-    };
-    let endpoint = |name| {
-        let values = control(name);
-        match context.format {
-            OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit => values.map(|v| v.clamp(0.0, 1.0)),
-            OutputFormat::F16 | OutputFormat::F32 => values,
-        }
-    };
-    let low = endpoint("in_low");
-    let mid = control("in_mid");
-    let high = endpoint("in_high");
-    let output_low = endpoint("out_low");
-    let output_high = endpoint("out_high");
+    let ranges = ranges(context, image.is_gray());
     let clamp = context.b("clamp_intermediate");
-
-    let ranges: [_; 4] = std::array::from_fn(|c| ChannelRange::new(low[c], mid[c], high[c], output_low[c], output_high[c]));
     if let Some(pixels) = image.gray_data() {
         let maximum = if context.input_formats.first() == Some(&OutputFormat::U8) { u8::MAX as usize } else { u16::MAX as usize };
         // A large stored plane visits each possible level many times. Build its curve once.
@@ -67,6 +45,35 @@ fn levels(context: &CookContext) -> CookResult {
         })]);
     }
     Ok(vec![image.map(image.kind(), |pixel| std::array::from_fn(|c| ranges[c].map(pixel[c], clamp)))])
+}
+
+pub(super) fn gray_table(context: &CookContext<'_>) -> Vec<f32> {
+    let [range, ..] = ranges(context, true);
+    let clamp = context.b("clamp_intermediate");
+    (0..=u16::MAX).map(|level| range.map(f32::from(level) / f32::from(u16::MAX), clamp)).collect()
+}
+
+fn ranges(context: &CookContext<'_>, gray: bool) -> [ChannelRange; 4] {
+    let control = |name| {
+        if gray && let Some(Value::Float(level)) = context.value(name) {
+            return [*level; 4];
+        }
+        let rgba = context.v4(name);
+        if gray { [(rgba[0] + rgba[1] + rgba[2]) / 3.0; 4] } else { rgba }
+    };
+    let endpoint = |name| {
+        let values = control(name);
+        match context.format {
+            OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit => values.map(|v| v.clamp(0.0, 1.0)),
+            OutputFormat::F16 | OutputFormat::F32 => values,
+        }
+    };
+    let low = endpoint("in_low");
+    let mid = control("in_mid");
+    let high = endpoint("in_high");
+    let output_low = endpoint("out_low");
+    let output_high = endpoint("out_high");
+    std::array::from_fn(|c| ChannelRange::new(low[c], mid[c], high[c], output_low[c], output_high[c]))
 }
 
 pub fn levels_fn(v: f32, in_low: f32, in_mid: f32, in_high: f32, out_low: f32, out_high: f32) -> f32 {

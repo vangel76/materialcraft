@@ -412,7 +412,7 @@ fn gray_filter_plan_reuses_packed_inputs_without_expanding_host_storage() {
 
 #[test]
 #[ignore = "requires an admitted compute adapter"]
-fn material_gradient_and_normal_feed_masked_blend_from_device_buffers() {
+fn material_filters_keep_normalized_intermediates_on_the_device() {
     use materialcraft_core::Value;
     use materialcraft_nodes::atomic::MaterialImage;
 
@@ -423,29 +423,49 @@ fn material_gradient_and_normal_feed_masked_blend_from_device_buffers() {
     let defaults = BTreeMap::new();
 
     for (definition, params, pipeline_inputs) in [
-        ("gradient_map", BTreeMap::from([("interpolation".into(), Value::Enum(1))]), [Some(0), None, None]),
-        ("normal", BTreeMap::from([("height_alpha".into(), Value::Bool(true)), ("intensity".into(), Value::Float(1.7))]), [Some(0), None, None]),
-        ("blend", BTreeMap::from([("mode".into(), Value::Enum(2)), ("opacity".into(), Value::Float(0.39))]), [Some(1), Some(2), Some(0)]),
+        ("blend", BTreeMap::from([("mode".into(), Value::Enum(1)), ("opacity".into(), Value::Float(0.17))]), [Some(0), Some(0), None]),
+        ("levels", BTreeMap::from([("in_mid".into(), Value::Float4([0.3; 4]))]), [Some(1), None, None]),
+        ("blur", BTreeMap::from([("intensity".into(), Value::Float(16.0))]), [Some(2), None, None]),
+        ("gradient_map", BTreeMap::from([("interpolation".into(), Value::Enum(1))]), [Some(3), None, None]),
+        ("normal", BTreeMap::from([("height_alpha".into(), Value::Bool(true)), ("intensity".into(), Value::Float(1.7))]), [Some(2), None, None]),
+        ("blend", BTreeMap::from([("mode".into(), Value::Enum(2)), ("opacity".into(), Value::Float(0.39))]), [Some(4), Some(5), Some(3)]),
     ] {
         let definition = find(definition).unwrap();
         let parameters = resolve_params(definition, &params);
         let images = pipeline_inputs.map(|slot| slot.map(|i| cpu[i].clone()));
         let context = CookContext {
-            w: 128, h: 64, format: OutputFormat::U16, seed: 0, tile: true, inputs: &images,
-            input_formats: &[OutputFormat::U16; 3], params: &parameters, resource: &|_| None, vars: &defaults,
+            w: 128,
+            h: 64,
+            format: OutputFormat::U16,
+            seed: 0,
+            tile: true,
+            inputs: &images,
+            input_formats: &[OutputFormat::U16; 3],
+            params: &parameters,
+            resource: &|_| None,
+            vars: &defaults,
         };
         let expected = output_precision::apply((definition.cook)(&context).unwrap().remove(0), OutputFormat::U16);
-        let inputs = pipeline_inputs.map(|slot| slot.map(|slot| if slot == 0 { MaterialInput::Host(&source) } else { MaterialInput::Device(&results[slot - 1]) }));
+        let inputs =
+            pipeline_inputs.map(|slot| slot.map(|slot| if slot == 0 { MaterialInput::Host(&source) } else { MaterialInput::Device(&results[slot - 1]) }));
         let (pass, kind) = MaterialPass::prepare(definition.id, &context, &inputs).unwrap();
         let (plane, stats) = executor.material_pass(&pass, &inputs, [128, 64], kind, OutputFormat::U16, None).unwrap();
         assert_eq!(stats.readback_bytes, 0, "an intermediate must remain on the device");
-        if definition.id == "blend" {
+        if results.len() == 5 {
             assert_eq!(stats.input_upload_bytes, 0, "both RGBA inputs and the mask are already on the device");
             assert_eq!(stats.reused_input_bytes, 128 * 64 * (8 + 8 + 4));
         }
         cpu.push(expected);
         results.push(MaterialImage::new([128, 64], kind, plane, || None));
     }
+
+    let side = 32;
+    let last = results.last().unwrap();
+    let thumbnail = last.plane.thumbnail(side).unwrap();
+    let expected = cpu.last().unwrap().resize(side, side, true);
+    assert!(last.ready_host().is_none(), "requesting a thumbnail must not read the full plane");
+    assert_eq!(thumbnail.len(), (side * side * 4) as usize);
+    assert!(thumbnail.into_iter().zip(expected.data()).all(|(byte, expected)| byte.abs_diff((expected * 255.0 + 0.5) as u8) <= 1));
 
     for (image, expected) in results.iter().zip(&cpu[1..]) {
         let got = image.host().unwrap();

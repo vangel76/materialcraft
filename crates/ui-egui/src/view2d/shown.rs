@@ -39,7 +39,10 @@ impl Shown {
             }
             // A manual zoom also gains from a new draft when the previous render had fewer texels
             app.ui.image_camera.fit
-                || result.outputs.get(port).and_then(|o| o.image_info())
+                || result
+                    .outputs
+                    .get(port)
+                    .and_then(|o| o.image_info())
                     .zip(app.session.cooked.nodes.get(&node).and_then(|old| old.outputs.get(port)).and_then(|o| o.image_info()))
                     .is_some_and(|(([dw, dh], _), ([ow, oh], _))| dw >= ow && dh >= oh && (dw > ow || dh > oh))
         });

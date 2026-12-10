@@ -100,7 +100,7 @@ impl BlurDevice {
             reused_input_bytes: if resident.is_some() { source_bytes } else { 0 },
             window_uploads: 0,
             index,
-            readback,
+            readback: Some(readback),
             output,
         };
         self.finish(job, start, batch.size, Kind::Gray, cancelled)

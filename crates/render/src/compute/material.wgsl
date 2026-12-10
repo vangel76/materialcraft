@@ -99,7 +99,12 @@ fn material(@builtin(global_invocation_id) id: vec3<u32>) {
     switch settings.operation.x {
         case 0u: { pixel = blend_pixel(i); }
         case 1u: { pixel = gradient_pixel(i); }
-        default: { pixel = normal_pixel(id.xy, i); }
+        case 2u: { pixel = normal_pixel(id.xy, i); }
+        case 3u: {
+            let code = u32(bitcast<f32>(a[i]) * 65535.0 + 0.5);
+            pixel = vec4<f32>(bitcast<f32>(b[code]));
+        }
+        default: { pixel = bitcast<vec4<f32>>(settings.parameters); }
     }
     let maximum = settings.size.z;
     if settings.size.w == 1u {

@@ -156,7 +156,8 @@ impl MaterialKind {
             let output = result.outputs.first()?;
             output.image_info()?;
             let key = NodeThumb { cook: result.key, port: 0 };
-            let state = app.thumbs.nodes(ctx).state(ctx, &NodeFace { output }, &key, &ThumbRequest::for_cell(NODE_W, ctx.pixels_per_point()), Priority::VISIBLE);
+            let state =
+                app.thumbs.nodes(ctx).state(ctx, &NodeFace { output }, &key, &ThumbRequest::for_cell(NODE_W, ctx.pixels_per_point()), Priority::VISIBLE);
             state.shown().map(|texture| (texture.id, texture.uv()))
         });
     }

@@ -7,6 +7,9 @@ use materialcraft_core::OutputFormat;
 pub enum MaterialPass {
     Blend { mode: i32, opacity: f32, alpha: bool, color_blending: i32 },
     Gradient { table: Image },
+    Blur { passes: [super::BlurAxis; 2] },
+    Levels { table: Vec<f32> },
+    Uniform { color: [f32; 4] },
     Normal { intensity: f32, directx: bool, tile: bool, height_alpha: bool },
 }
 
@@ -43,6 +46,18 @@ impl MaterialPass {
                 let gray = !context.b("color_mode");
                 let table = super::gradient_map::lookup_table(context.gradient("gradient"), context.i("interpolation") == 1, context.format, gray).ok()?;
                 Some((Self::Gradient { table }, if gray { Kind::Gray } else { Kind::Color }))
+            }
+            "blur" if matches!(input(0)?, MaterialInput::Device(_)) && input(0)?.kind() == Kind::Gray => {
+                let size = input(0)?.size();
+                let passes = super::blur::resolved_passes(context);
+                passes.iter().all(|axis| axis.supports_normalized_window(size[usize::from(!axis.horizontal)])).then_some((Self::Blur { passes }, Kind::Gray))
+            }
+            "levels" if matches!(input(0)?, MaterialInput::Device(_)) && input(0)?.kind() == Kind::Gray => {
+                Some((Self::Levels { table: super::levels::gray_table(context) }, Kind::Gray))
+            }
+            "uniform" => {
+                let (kind, color) = super::uniform::resolved_color(context);
+                color.into_iter().all(f32::is_finite).then_some((Self::Uniform { color }, kind))
             }
             "normal" if input(0)?.kind() == Kind::Gray => {
                 let intensity = super::normal::resolved_intensity(context);

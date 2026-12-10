@@ -179,12 +179,41 @@ impl BlurDevice {
     }
 
     pub(super) fn submit(&mut self, image: &Image, passes: &[BlurAxis], maximum: u32, cancelled: impl Fn() -> bool) -> Option<BlurSubmission> {
+        self.release_expired_inputs();
+        let resident = self.resident(image).cloned();
+        // Caller-supplied planes can carry the integer sampler flag with non-normalized data.
+        if resident.is_none() && !image.data().iter().all(|value| (0.0..=1.0).contains(value)) {
+            return None;
+        }
+        let source = if let Some(buffer) = &resident { BlurSource::Device(buffer) } else { BlurSource::Host(image) };
+        self.submit_source([image.width(), image.height()], image.kind(), source, passes, maximum, &cancelled)
+    }
+
+    pub(super) fn submit_resident(
+        &mut self,
+        size: [u32; 2],
+        source: &wgpu::Buffer,
+        passes: &[BlurAxis],
+        maximum: u32,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<BlurSubmission> {
+        self.submit_source(size, Kind::Gray, BlurSource::Resident(source), passes, maximum, cancelled)
+    }
+
+    fn submit_source(
+        &mut self,
+        [width, height]: [u32; 2],
+        kind: Kind,
+        source: BlurSource<'_>,
+        passes: &[BlurAxis],
+        maximum: u32,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<BlurSubmission> {
         if self.opened.health.fault().is_some() {
             return None;
         }
 
-        let (width, height) = (image.width(), image.height());
-        let bytes = size_of_val(image.data()) as u64;
+        let bytes = u64::from(width) * u64::from(height) * kind.channels() as u64 * size_of::<f32>() as u64;
         let limits = self.opened.device.limits();
         let max_level = |axis: &BlurAxis| {
             let length = if axis.horizontal { width } else { height };
@@ -199,32 +228,27 @@ impl BlurDevice {
             return None;
         }
 
-        self.release_expired_inputs();
-        let resident = self.resident(image);
-        // Caller-supplied planes can carry the integer sampler flag with non-normalized data.
-        // Decline before allocating scratch or disturbing the last completed device result.
-        if resident.is_none() && !image.data().iter().all(|value| (0.0..=1.0).contains(value)) {
-            return None;
-        }
         let device = &self.opened.device;
         let buffer = |label, size, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
         use wgpu::BufferUsages as Usage;
         let pyramid = buffer("Blur pyramid", pyramid_bytes, Usage::STORAGE | Usage::COPY_DST);
         let output = buffer("Blur output", bytes, Usage::STORAGE | Usage::COPY_SRC);
         let timestamps_fit = bytes + 2 * wgpu::QUERY_SIZE as u64 <= limits.max_buffer_size;
-        let queries = (timestamps_fit && device.features().contains(wgpu::Features::TIMESTAMP_QUERY))
+        let download = !matches!(source, BlurSource::Resident(_));
+        let queries = (download && timestamps_fit && device.features().contains(wgpu::Features::TIMESTAMP_QUERY))
             .then(|| device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("Blur pass timestamps"), ty: wgpu::QueryType::Timestamp, count: 2 }));
         let timestamp_bytes = if queries.is_some() { 2 * wgpu::QUERY_SIZE as u64 } else { 0 };
-        let readback = buffer("Blur readback", bytes + timestamp_bytes, Usage::COPY_DST | Usage::MAP_READ);
+        let readback = download.then(|| buffer("Blur readback", bytes + timestamp_bytes, Usage::COPY_DST | Usage::MAP_READ));
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut input_upload_bytes = 0;
         let mut window_uploads = 0;
         let mut dispatches = 0;
-        if let Some(previous) = resident {
-            encoder.copy_buffer_to_buffer(previous, 0, &pyramid, 0, bytes);
-        } else {
-            input_upload_bytes = bytes;
-            self.opened.queue.write_buffer(&pyramid, 0, bytemuck::cast_slice(image.data()));
+        match source {
+            BlurSource::Device(previous) | BlurSource::Resident(previous) => encoder.copy_buffer_to_buffer(previous, 0, &pyramid, 0, bytes),
+            BlurSource::Host(image) => {
+                input_upload_bytes = bytes;
+                self.opened.queue.write_buffer(&pyramid, 0, bytemuck::cast_slice(image.data()));
+            }
         }
 
         for (index, axis) in passes.iter().enumerate() {
@@ -243,7 +267,7 @@ impl BlurDevice {
                 let settings = [
                     width,
                     height,
-                    image.channels() as u32,
+                    kind.channels() as u32,
                     u32::from(axis.horizontal),
                     level,
                     u32::from(level != 0),
@@ -277,11 +301,16 @@ impl BlurDevice {
             }
         }
 
-        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, bytes);
-        if let Some(queries) = &queries {
-            let resolved = buffer("Blur query resolve", timestamp_bytes, Usage::QUERY_RESOLVE | Usage::COPY_SRC);
-            encoder.resolve_query_set(queries, 0..2, &resolved, 0);
-            encoder.copy_buffer_to_buffer(&resolved, 0, &readback, bytes, timestamp_bytes);
+        if let Some(readback) = &readback {
+            encoder.copy_buffer_to_buffer(&output, 0, readback, 0, bytes);
+            if let Some(queries) = &queries {
+                let resolved = buffer("Blur query resolve", timestamp_bytes, Usage::QUERY_RESOLVE | Usage::COPY_SRC);
+                encoder.resolve_query_set(queries, 0..2, &resolved, 0);
+                encoder.copy_buffer_to_buffer(&resolved, 0, readback, bytes, timestamp_bytes);
+            }
+        }
+        if cancelled() || self.opened.health.fault().is_some() {
+            return None;
         }
         let submitted = Instant::now();
         let index = self.opened.queue.submit([encoder.finish()]);
@@ -297,4 +326,10 @@ impl BlurDevice {
             window_uploads,
         })
     }
+}
+
+enum BlurSource<'a> {
+    Host(&'a Image),
+    Device(&'a wgpu::Buffer),
+    Resident(&'a wgpu::Buffer),
 }

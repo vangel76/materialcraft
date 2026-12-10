@@ -9,9 +9,9 @@ use craft_host::queue::Cancel;
 use craft_ui::primitives::{LoadFailure, LoadedPicture, Revision, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails, thumb_image};
 use craft_ui::shell::ThumbKey;
 use egui::ColorImage;
-use materialcraft_engine::{NodeLibrary, eval::NodeOutput};
 use materialcraft_engine::image::{Image, Kind};
 use materialcraft_engine::nodes::{CookContext, catalog, resolve_params};
+use materialcraft_engine::{NodeLibrary, eval::NodeOutput};
 
 /// The persistence and clear epoch of the app's picture stores; the stores themselves live in the context, so the
 /// app builds this without one.
@@ -66,16 +66,21 @@ impl ThumbSource<NodeThumb> for NodeFace<'_> {
     }
 
     fn render(&self, _key: &NodeThumb, request: &ThumbRequest) -> ThumbRender {
-        if let Some(image) = self.output.ready_image() {
-            return ThumbRender::Ready(color_image(image, request.side));
-        }
-        let output = self.output.clone();
+        let NodeOutput::Device(output) = self.output else {
+            return self.output.as_image().map_or(ThumbRender::Blank, |image| ThumbRender::Ready(color_image(image, request.side)));
+        };
+        let output = Arc::clone(output);
         let side = request.side;
         ThumbRender::Later(Box::new(move |cancel: &Cancel| {
             if cancel.is_cancelled() {
                 return Ok(LoadedPicture::Blank);
             }
-            Ok(output.as_image().map_or(LoadedPicture::Blank, |image| LoadedPicture::Image(color_image(image, side))))
+            let image = if let Some(bytes) = output.plane.thumbnail(side) {
+                Some(ColorImage::from_rgba_unmultiplied([side as usize; 2], &bytes))
+            } else {
+                output.host().map(|host| color_image(host, side))
+            };
+            Ok(image.map_or(LoadedPicture::Blank, LoadedPicture::Image))
         }))
     }
 }

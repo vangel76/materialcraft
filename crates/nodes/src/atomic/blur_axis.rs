@@ -56,7 +56,6 @@ pub trait BlurExecutor: Send + Sync {
         None
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn material_pass(
         &self,
         _pass: &super::MaterialPass,

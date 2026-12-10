@@ -271,6 +271,12 @@ across the entire traversal, including nested graph instances. An unchanged cook
 The `gpuDispatches` count includes each completed kernel in a multi-pass filter and counts a resident group once per kernel.
 The `gpuTransfers` object totals `inputUploadBytes`, `reusedInputBytes` and `readbackBytes` for those
 evaluations. A shared input already on the device counts once per operation that consumes it.
+Same-grid normalized Blend, Gradient Map, Normal, Levels and Blur nodes can consume an existing
+MaterialCraft device image. Supported Uniform nodes can create one directly. The shader stores the
+node's integer output precision before the next stage samples it. A CPU consumer requests a full
+readback. Native node thumbnails use a separate small device readback. A device operation with a
+deferred result records its dispatch and uploads immediately. The cook counts the readback when the
+evaluator first requests the host image.
 A completed device filter includes a `gpu` object with its adapter, dispatch count, input upload
 and readback bytes, and the number of sampling-window uploads. `setupMs` counts synchronous device
 setup for that node. Repeated large warps can open the device on a background thread while evaluating

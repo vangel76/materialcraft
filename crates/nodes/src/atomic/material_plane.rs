@@ -1,12 +1,24 @@
 use craft_texture::{Image, Kind};
-use std::{any::Any, fmt, sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}}};
+use std::{
+    any::Any,
+    fmt,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 /// A compute result with a backend buffer and a host view created on demand.
 pub trait MaterialPlane: Any + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn download(&self) -> Option<Image>;
+    fn thumbnail(&self, _side: u32) -> Option<Vec<u8>> {
+        None
+    }
     fn bytes(&self) -> u64;
 }
+
+type HostFallback = Box<dyn FnOnce() -> Option<Image> + Send>;
 
 /// Material intermediate backed by the compute device until a CPU consumer requests pixels.
 pub struct MaterialImage {
@@ -16,24 +28,34 @@ pub struct MaterialImage {
     host: OnceLock<Option<Image>>,
     download_unreported: AtomicBool,
     host_requested: AtomicBool,
-    fallback: Mutex<Option<Box<dyn FnOnce() -> Option<Image> + Send>>>,
+    fallback: Mutex<Option<HostFallback>>,
 }
 
 impl MaterialImage {
     pub fn new(size: [u32; 2], kind: Kind, plane: Arc<dyn MaterialPlane>, fallback: impl FnOnce() -> Option<Image> + Send + 'static) -> Self {
-        Self { size, kind, plane, host: OnceLock::new(), download_unreported: AtomicBool::new(false), host_requested: AtomicBool::new(false), fallback: Mutex::new(Some(Box::new(fallback))) }
+        Self {
+            size,
+            kind,
+            plane,
+            host: OnceLock::new(),
+            download_unreported: AtomicBool::new(false),
+            host_requested: AtomicBool::new(false),
+            fallback: Mutex::new(Some(Box::new(fallback))),
+        }
     }
 
     pub fn host(&self) -> Option<&Image> {
-        self.host.get_or_init(|| {
-            let fallback = self.fallback.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-            if let Some(image) = self.plane.download() {
-                self.download_unreported.store(true, Ordering::Release);
-                Some(image)
-            } else {
-                fallback.and_then(|retry| retry())
-            }
-        }).as_ref()
+        self.host
+            .get_or_init(|| {
+                let fallback = self.fallback.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                if let Some(image) = self.plane.download() {
+                    self.download_unreported.store(true, Ordering::Release);
+                    Some(image)
+                } else {
+                    fallback.and_then(|retry| retry())
+                }
+            })
+            .as_ref()
     }
 
     pub fn take_download_bytes(&self) -> u64 {
@@ -44,10 +66,14 @@ impl MaterialImage {
         #[cfg(not(target_arch = "wasm32"))]
         if self.host.get().is_none() && !self.host_requested.swap(true, Ordering::AcqRel) {
             let image = Arc::clone(self);
-            if std::thread::Builder::new().name("material-host-view".into()).spawn(move || {
-                image.host();
-                wake();
-            }).is_err() {
+            if std::thread::Builder::new()
+                .name("material-host-view".into())
+                .spawn(move || {
+                    image.host();
+                    wake();
+                })
+                .is_err()
+            {
                 self.host_requested.store(false, Ordering::Release);
             }
         }

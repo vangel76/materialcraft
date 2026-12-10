@@ -72,15 +72,21 @@ fn configure(session: &mut Session, values: &Value) -> crate::Result<Value> {
     if let Some(value) = values.get("gpuFilters") {
         prefs.gpu_filters = value.as_bool().ok_or_else(|| bad("session.resources", "gpuFilters must be a boolean"))?;
     }
-    if prefs.gpu_filters != session.cook_resources.gpu_filters {
-        // Existing workers own their executor until completion. Disabling releases the session's device.
-        session.blur_executor = if prefs.gpu_filters { session.blur_factory.and_then(|factory| factory()) } else { None };
-    }
-    let mut cache = session.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if prefs.cache_mib != session.cook_resources.cache_mib {
-        cache.set_limit((prefs.cache_mib as usize) << 20);
-    }
+    let backend_changed = prefs.gpu_filters != session.cook_resources.gpu_filters;
+    let cache_changed = prefs.cache_mib != session.cook_resources.cache_mib;
     session.cook_resources = prefs;
+    if backend_changed {
+        // Active previews own device images. Drop them with the executor and cancel obsolete work.
+        session.cooked = Default::default();
+        session.cooked_graph = None;
+        session.material_cooked.clear();
+        session.release_cook_resources();
+        session.dirty = true;
+        session.cook_epoch = session.cook_epoch.wrapping_add(1);
+    } else if cache_changed {
+        session.cache.lock().unwrap_or_else(PoisonError::into_inner).set_limit((prefs.cache_mib as usize) << 20);
+    }
+    let cache = session.cache.lock().unwrap_or_else(PoisonError::into_inner);
     Ok(json!({"cacheMib": prefs.cache_mib, "gpuFilters": prefs.gpu_filters, "retainedBytes": cache.bytes(), "entries": cache.len()}))
 }
 

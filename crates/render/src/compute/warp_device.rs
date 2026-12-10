@@ -161,7 +161,17 @@ impl BlurDevice {
         let dispatches = u32::try_from(plan.passes().len()).ok()?;
         let submitted = Instant::now();
         let index = self.opened.queue.submit([encoder.finish()]);
-        let job = BlurSubmission { plane_bytes, submitted, dispatches, input_upload_bytes, reused_input_bytes, window_uploads: 0, index, readback, output };
+        let job = BlurSubmission {
+            plane_bytes,
+            submitted,
+            dispatches,
+            input_upload_bytes,
+            reused_input_bytes,
+            window_uploads: 0,
+            index,
+            readback: Some(readback),
+            output,
+        };
         let result = self.finish(job, start, [grid.width(), grid.height()], grid.kind(), cancelled)?;
         if let [first, second] = inputs {
             self.remember_warp_inputs((first, buffers[0].clone()), (second, buffers[1].clone()));

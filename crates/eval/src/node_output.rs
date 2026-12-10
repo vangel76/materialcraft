@@ -1,7 +1,7 @@
 use craft_texture::{Image, Kind};
+use materialcraft_core::{OutputFormat, Value};
 use materialcraft_nodes::atomic::{MaterialImage, MaterialInput};
 use std::sync::Arc;
-use materialcraft_core::{OutputFormat, Value};
 
 #[derive(Clone, Debug)]
 pub enum NodeOutput {
@@ -88,9 +88,11 @@ impl PartialEq for NodeOutput {
         match (self, other) {
             (Self::Image(left), Self::Image(right)) | (Self::BaseLevel(left), Self::BaseLevel(right)) => left == right,
             (Self::Value(left), Self::Value(right)) => left == right,
-            (Self::Device(left), Self::Device(right)) => Arc::ptr_eq(left, right) || left.host() == right.host(),
+            (Self::Device(left), Self::Device(right)) => Arc::ptr_eq(left, right) || left.host().zip(right.host()).is_some_and(|(a, b)| a == b),
             (Self::Image(left), Self::Device(right)) | (Self::Device(right), Self::Image(left)) => right.host() == Some(left),
-            (Self::BoundBitmap { stored: a, texture: b, texture_format: c }, Self::BoundBitmap { stored: x, texture: y, texture_format: z }) => (a, b, c) == (x, y, z),
+            (Self::BoundBitmap { stored: a, texture: b, texture_format: c }, Self::BoundBitmap { stored: x, texture: y, texture_format: z }) => {
+                (a, b, c) == (x, y, z)
+            }
             _ => false,
         }
     }

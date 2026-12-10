@@ -81,8 +81,17 @@ impl BlurDevice {
 
         let submitted = Instant::now();
         let index = self.opened.queue.submit([encoder.finish()]);
-        let job =
-            BlurSubmission { plane_bytes, submitted, dispatches: 1, input_upload_bytes: 0, reused_input_bytes: 0, window_uploads: 0, index, readback, output };
+        let job = BlurSubmission {
+            plane_bytes,
+            submitted,
+            dispatches: 1,
+            input_upload_bytes: 0,
+            reused_input_bytes: 0,
+            window_uploads: 0,
+            index,
+            readback: Some(readback),
+            output,
+        };
         self.finish(job, start, [width, height], Kind::Gray, cancelled)
     }
 }

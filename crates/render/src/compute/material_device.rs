@@ -2,7 +2,10 @@ use super::blur_device::{BlurDevice, WORKGROUP_SIDE};
 use craft_gpu_device::DeviceHealth;
 use craft_texture::{Image, ImageBacking, Kind, Limits};
 use materialcraft_nodes::atomic::{BlurExecution, MaterialInput, MaterialPass, MaterialPlane};
-use std::{sync::{Arc, mpsc}, time::{Duration, Instant}};
+use std::{
+    sync::{Arc, OnceLock, mpsc},
+    time::{Duration, Instant},
+};
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
 const GRAY_FLOAT: u32 = 1;
@@ -13,6 +16,7 @@ pub(super) struct MaterialDevice {
     pipeline: wgpu::ComputePipeline,
     empty: wgpu::Buffer,
     uploads: Vec<(ImageBacking, wgpu::Buffer)>,
+    thumbnail: Arc<OnceLock<wgpu::ComputePipeline>>,
 }
 
 struct BufferPlane {
@@ -22,37 +26,102 @@ struct BufferPlane {
     buffer: wgpu::Buffer,
     size: [u32; 2],
     kind: Kind,
+    thumbnail: Arc<OnceLock<wgpu::ComputePipeline>>,
 }
 
 impl MaterialPlane for BufferPlane {
-    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 
-    fn bytes(&self) -> u64 { self.buffer.size() }
+    fn bytes(&self) -> u64 {
+        self.buffer.size()
+    }
 
     fn download(&self) -> Option<Image> {
+        let encoder = self.device.create_command_encoder(&Default::default());
+        let [w, h] = self.size;
+        self.read(encoder, &self.buffer, |mapped| {
+            let image = match self.kind {
+                Kind::Gray => Image::from_data(w, h, self.kind, bytemuck::try_cast_slice::<_, f32>(mapped).ok()?.to_vec(), &Limits::default()),
+                Kind::Color => Image::from_unorm16(w, h, self.kind, bytemuck::try_cast_slice::<_, u16>(mapped).ok()?.to_vec(), &Limits::default()),
+            };
+            image.ok().map(|image| image.with_integer_sampling(true))
+        })
+    }
+
+    fn thumbnail(&self, side: u32) -> Option<Vec<u8>> {
+        let dimension = side.div_ceil(WORKGROUP_SIDE);
+        let bytes = u64::from(side) * u64::from(side) * 4;
+        let device = &self.device;
+        let limits = device.limits();
+        if side == 0
+            || bytes > limits.max_buffer_size.min(limits.max_storage_buffer_binding_size)
+            || dimension > limits.max_compute_workgroups_per_dimension
+            || self.health.fault().is_some()
+        {
+            return None;
+        }
+        let pipeline = self.thumbnail.get_or_init(|| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Material thumbnail"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("material_thumbnail.wgsl").into()),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Material thumbnail"),
+                layout: None,
+                module: &module,
+                entry_point: Some("thumbnail"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        let settings = [self.size[0], self.size[1], side, u32::from(self.kind == Kind::Color)];
+        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Material thumbnail settings"),
+            contents: bytemuck::cast_slice(&settings),
+            usage: Usage::UNIFORM,
+        });
+        let output = buffer(device, "Material thumbnail pixels", bytes, Usage::STORAGE | Usage::COPY_SRC);
+        let buffers = [&params, &self.buffer, &output];
+        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Material thumbnail inputs"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &std::array::from_fn::<_, 3, _>(|slot| wgpu::BindGroupEntry { binding: slot as u32, resource: buffers[slot].as_entire_binding() }),
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut compute = encoder.begin_compute_pass(&Default::default());
+            compute.set_pipeline(pipeline);
+            compute.set_bind_group(0, &binding, &[]);
+            compute.dispatch_workgroups(dimension, dimension, 1);
+        }
+        self.read(encoder, &output, |bytes| Some(bytes.to_vec()))
+    }
+}
+
+impl BufferPlane {
+    fn read<T>(&self, mut encoder: wgpu::CommandEncoder, source: &wgpu::Buffer, decode: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
         if self.health.fault().is_some() {
             return None;
         }
-        let readback = buffer(&self.device, "Material readback", self.buffer.size(), Usage::COPY_DST | Usage::MAP_READ);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.buffer, 0, &readback, 0, self.buffer.size());
+        let readback = buffer(&self.device, "Material readback", source.size(), Usage::COPY_DST | Usage::MAP_READ);
+        encoder.copy_buffer_to_buffer(source, 0, &readback, 0, source.size());
         let submission = self.queue.submit([encoder.finish()]);
         let (tx, rx) = mpsc::channel();
         let slice = readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
         if !self.health.wait_timeout(&self.device, submission, Duration::from_secs(10)) || self.health.fault().is_some() {
             return None;
         }
         rx.try_recv().ok()?.ok()?;
         let mapped = slice.get_mapped_range().ok()?;
-        let [w, h] = self.size;
-        let image = match self.kind {
-            Kind::Gray => Image::from_data(w, h, self.kind, bytemuck::try_cast_slice::<_, f32>(&mapped).ok()?.to_vec(), &Limits::default()),
-            Kind::Color => Image::from_unorm16(w, h, self.kind, bytemuck::try_cast_slice::<_, u16>(&mapped).ok()?.to_vec(), &Limits::default()),
-        };
+        let result = decode(&mapped);
         drop(mapped);
         readback.unmap();
-        image.ok().map(|image| image.with_integer_sampling(true))
+        result
     }
 }
 
@@ -60,16 +129,29 @@ impl MaterialDevice {
     fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Material blend, gradient and normal"),
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("material.wgsl"), include_str!("normalized_address.wgsl"), include_str!("normalized.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("material.wgsl"), include_str!("normalized_address.wgsl"), include_str!("normalized.wgsl")).into(),
+            ),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Material blend, gradient and normal"), layout: None, module: &module, entry_point: Some("material"),
-            compilation_options: Default::default(), cache: None,
+            label: Some("Material blend, gradient and normal"),
+            layout: None,
+            module: &module,
+            entry_point: Some("material"),
+            compilation_options: Default::default(),
+            cache: None,
         });
-        Self { pipeline, empty: buffer(device, "Unused material input", 16, Usage::STORAGE), uploads: Vec::new() }
+        Self { pipeline, empty: buffer(device, "Unused material input", 16, Usage::STORAGE), uploads: Vec::new(), thumbnail: Arc::new(OnceLock::new()) }
     }
 
-    fn input(&mut self, device: &wgpu::Device, input: MaterialInput<'_>, previous: Option<wgpu::Buffer>, uploaded: &mut u64, reused: &mut u64) -> Option<(u32, wgpu::Buffer)> {
+    fn input(
+        &mut self,
+        device: &wgpu::Device,
+        input: MaterialInput<'_>,
+        previous: Option<wgpu::Buffer>,
+        uploaded: &mut u64,
+        reused: &mut u64,
+    ) -> Option<(u32, wgpu::Buffer)> {
         let host = match input {
             MaterialInput::Device(image) => {
                 if let Some(resident) = image.plane.as_any().downcast_ref::<BufferPlane>().filter(|plane| &plane.device == device) {
@@ -88,7 +170,7 @@ impl MaterialDevice {
             return Some((encoding, live));
         }
 
-        let limit = device.limits().max_buffer_size.min(u64::from(device.limits().max_storage_buffer_binding_size));
+        let limit = device.limits().max_buffer_size.min(device.limits().max_storage_buffer_binding_size);
         let bytes = super::plane_bytes(host) as u64;
         if bytes > limit || !host.integer_sampling() || !host.is_portable_unorm() {
             return None;
@@ -112,46 +194,108 @@ fn buffer(device: &wgpu::Device, label: &'static str, size: u64, usage: Usage) -
 }
 
 impl BlurDevice {
-    pub(super) fn material(&mut self, pass: &MaterialPass, inputs: &[Option<MaterialInput<'_>>], size: [u32; 2], kind: Kind, maximum: u32, cancelled: &dyn Fn() -> bool) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
+    pub(super) fn material(
+        &mut self,
+        pass: &MaterialPass,
+        inputs: &[Option<MaterialInput<'_>>],
+        size: [u32; 2],
+        kind: Kind,
+        maximum: u32,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         let start = Instant::now();
+        if let MaterialPass::Blur { passes } = pass {
+            let MaterialInput::Device(input) = inputs.first().copied().flatten()? else { return None };
+            let plane = input.plane.as_any().downcast_ref::<BufferPlane>()?;
+            if plane.device != self.opened.device {
+                return None;
+            }
+            let job = self.submit_resident(size, &plane.buffer, passes, maximum, cancelled)?;
+            let stats = BlurExecution {
+                adapter: self.name.clone(),
+                dispatches: job.dispatches,
+                input_upload_bytes: 0,
+                reused_input_bytes: job.reused_input_bytes,
+                readback_bytes: 0,
+                window_uploads: job.window_uploads,
+                setup_ms: 0.0,
+                encode_ms: (job.submitted - start).as_secs_f64() * 1000.0,
+                submit_to_host_ms: 0.0,
+                device_pass_ms: None,
+            };
+            let output = BufferPlane {
+                buffer: job.output,
+                size,
+                kind,
+                device: plane.device.clone(),
+                queue: plane.queue.clone(),
+                health: plane.health.clone(),
+                thumbnail: Arc::clone(&plane.thumbnail),
+            };
+            return Some((Arc::new(output), stats));
+        }
         let device = &self.opened.device;
         let limits = device.limits();
         let bytes = u64::from(size[0]) * u64::from(size[1]) * if kind == Kind::Gray { 4 } else { 8 };
-        if limits.max_storage_buffers_per_shader_stage < 5 || bytes > limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size))
-            || size.into_iter().any(|side| side.div_ceil(WORKGROUP_SIDE) > limits.max_compute_workgroups_per_dimension) || cancelled()
+        if limits.max_storage_buffers_per_shader_stage < 5
+            || bytes > limits.max_buffer_size.min(limits.max_storage_buffer_binding_size)
+            || size.into_iter().any(|side| side.div_ceil(WORKGROUP_SIDE) > limits.max_compute_workgroups_per_dimension)
+            || cancelled()
         {
             return None;
         }
         let input = |index: usize| inputs.get(index).copied().flatten();
-        let previous = |input| match input { MaterialInput::Host(image) => self.resident(image).cloned(), _ => None };
+        let previous = |input| match input {
+            MaterialInput::Host(image) => self.resident(image).cloned(),
+            _ => None,
+        };
         let previous = [input(0).and_then(previous), input(1).and_then(previous), input(2).and_then(previous)];
         let material = self.material_device.get_or_insert_with(|| MaterialDevice::new(device));
         material.uploads.retain(|(backing, _)| backing.is_live());
         let mut uploaded = 0;
         let mut reused = 0;
+        let empty = material.empty.clone();
         let mut load = |i: usize, input| material.input(device, input, previous[i].clone(), &mut uploaded, &mut reused);
-        let (a_mode, a) = load(0, input(0)?)?;
+        let (a_mode, a) = if let Some(source) = input(0) { load(0, source)? } else { (0, empty.clone()) };
         let (operation, parameters, (b_mode, b), (mask_mode, mask)) = match pass {
+            MaterialPass::Blur { .. } => return None,
             MaterialPass::Blend { mode, opacity, alpha, color_blending } => {
                 let bg = load(1, input(1)?)?;
-                let mask = if let Some(input) = input(2) { load(2, input)? } else { (0, material.empty.clone()) };
+                let mask = if let Some(input) = input(2) { load(2, input)? } else { (0, empty.clone()) };
                 ([0, *mode as u32, u32::from(*alpha), *color_blending as u32], [opacity.to_bits(), 0, 0, 0], bg, mask)
             }
             MaterialPass::Gradient { table, .. } => {
                 let b = super::upload_plane(device, "Material gradient table", table)?;
                 uploaded += b.size();
-                ([1, 0, 0, 0], [table.width(), 0, 0, 0], (RGBA_FLOAT, b), (0, material.empty.clone()))
+                ([1, 0, 0, 0], [table.width(), 0, 0, 0], (RGBA_FLOAT, b), (0, empty.clone()))
             }
-            MaterialPass::Normal { intensity, directx, tile, height_alpha } => (
-                [2, u32::from(*directx), u32::from(*tile), u32::from(*height_alpha)], [intensity.to_bits(), 0, 0, 0],
-                (0, material.empty.clone()), (0, material.empty.clone()),
-            ),
+            MaterialPass::Levels { table } => {
+                let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Material levels table"),
+                    contents: bytemuck::cast_slice(table),
+                    usage: Usage::STORAGE,
+                });
+                uploaded += b.size();
+                ([3, 0, 0, 0], [0; 4], (GRAY_FLOAT, b), (0, empty.clone()))
+            }
+            MaterialPass::Uniform { color } => ([4, 0, 0, 0], color.map(f32::to_bits), (0, empty.clone()), (0, empty.clone())),
+            MaterialPass::Normal { intensity, directx, tile, height_alpha } => {
+                ([2, u32::from(*directx), u32::from(*tile), u32::from(*height_alpha)], [intensity.to_bits(), 0, 0, 0], (0, empty.clone()), (0, empty.clone()))
+            }
         };
         let settings = [[size[0], size[1], maximum, kind.channels() as u32], [a_mode, b_mode, mask_mode, 0], operation, parameters];
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("Material filter settings"), contents: bytemuck::cast_slice(&settings), usage: Usage::UNIFORM });
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Material filter settings"),
+            contents: bytemuck::cast_slice(&settings),
+            usage: Usage::UNIFORM,
+        });
         let output = buffer(device, "Material intermediate", bytes, Usage::STORAGE | Usage::COPY_SRC);
         let bound = [&uniform, &a, &b, &mask, &output, &self.normalized];
-        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("Material filter inputs"), layout: &material.pipeline.get_bind_group_layout(0), entries: &std::array::from_fn::<_, 6, _>(|slot| wgpu::BindGroupEntry { binding: slot as u32, resource: bound[slot].as_entire_binding() }) });
+        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Material filter inputs"),
+            layout: &material.pipeline.get_bind_group_layout(0),
+            entries: &std::array::from_fn::<_, 6, _>(|slot| wgpu::BindGroupEntry { binding: slot as u32, resource: bound[slot].as_entire_binding() }),
+        });
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut compute = encoder.begin_compute_pass(&Default::default());
@@ -163,8 +307,27 @@ impl BlurDevice {
             return None;
         }
         self.opened.queue.submit([encoder.finish()]);
-        let plane = BufferPlane { device: device.clone(), queue: self.opened.queue.clone(), health: self.opened.health.clone(), buffer: output, size, kind };
-        let execution = BlurExecution { adapter: self.name.clone(), dispatches: 1, input_upload_bytes: uploaded, reused_input_bytes: reused, readback_bytes: 0, window_uploads: 0, setup_ms: 0.0, encode_ms: start.elapsed().as_secs_f64()*1000.0, submit_to_host_ms: 0.0, device_pass_ms: None };
+        let plane = BufferPlane {
+            device: device.clone(),
+            queue: self.opened.queue.clone(),
+            health: self.opened.health.clone(),
+            buffer: output,
+            size,
+            kind,
+            thumbnail: Arc::clone(&material.thumbnail),
+        };
+        let execution = BlurExecution {
+            adapter: self.name.clone(),
+            dispatches: 1,
+            input_upload_bytes: uploaded,
+            reused_input_bytes: reused,
+            readback_bytes: 0,
+            window_uploads: 0,
+            setup_ms: 0.0,
+            encode_ms: start.elapsed().as_secs_f64() * 1000.0,
+            submit_to_host_ms: 0.0,
+            device_pass_ms: None,
+        };
         Some((Arc::new(plane), execution))
     }
 }

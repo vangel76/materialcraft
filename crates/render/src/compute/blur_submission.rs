@@ -12,7 +12,7 @@ pub(super) struct BlurSubmission {
     pub reused_input_bytes: u64,
     pub window_uploads: u32,
     pub index: wgpu::SubmissionIndex,
-    pub readback: wgpu::Buffer,
+    pub readback: Option<wgpu::Buffer>,
     pub output: wgpu::Buffer,
 }
 
@@ -23,7 +23,8 @@ impl BlurSubmission {
         }
 
         let (tx, rx) = mpsc::channel();
-        let slice = self.readback.slice(..);
+        let readback = self.readback?;
+        let slice = readback.slice(..);
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
@@ -42,7 +43,7 @@ impl BlurSubmission {
             _ => None,
         };
         drop(mapped);
-        self.readback.unmap();
+        readback.unmap();
 
         let image = Image::from_data(width, height, kind, data, &Limits::default()).ok()?.with_integer_sampling(true);
         Some((image, self.output, device_ms))
