@@ -67,7 +67,7 @@ fn input_histogram(app: &mut MaterialCraftApp, node: NodeId) -> Option<Arc<Histo
     let connection = graph.input_of(node, "input")?;
     let port = app.session.output_ports(connection.from).iter().position(|port| *port == connection.from_port)?;
     let result = app.session.cooked.nodes.get(&connection.from)?;
-    let image = result.outputs.get(port)?.as_image()?;
+    let image = result.outputs.get(port)?.ready_image()?;
     let key = (result.key, port);
     if let Some(data) = app.levels_histograms.get(&key) {
         return Some(data.clone());

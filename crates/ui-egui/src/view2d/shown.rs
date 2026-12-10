@@ -20,6 +20,15 @@ pub(super) struct Shown {
 }
 
 impl Shown {
+    pub(super) fn request_host(app: &MaterialCraftApp, ctx: &egui::Context) {
+        let Some((node, port)) = app.session.view2d_target() else { return };
+        let Some(result) = crate::cook::display_node(app, node) else { return };
+        if let Some(materialcraft_engine::eval::NodeOutput::Device(image)) = result.outputs.get(port) {
+            let ctx = ctx.clone();
+            image.request_host(move || ctx.request_repaint());
+        }
+    }
+
     pub(super) fn current(app: &MaterialCraftApp) -> Option<Shown> {
         let (node, port) = app.session.view2d_target()?;
         let progress = crate::cook::progress(app);
@@ -30,13 +39,13 @@ impl Shown {
             }
             // A manual zoom also gains from a new draft when the previous render had fewer texels
             app.ui.image_camera.fit
-                || result.outputs.get(port).and_then(|o| o.as_image()).zip(app.session.cooked.image(node, port)).is_some_and(|(draft, old)| {
-                    draft.width() >= old.width() && draft.height() >= old.height() && (draft.width() > old.width() || draft.height() > old.height())
-                })
+                || result.outputs.get(port).and_then(|o| o.image_info())
+                    .zip(app.session.cooked.nodes.get(&node).and_then(|old| old.outputs.get(port)).and_then(|o| o.image_info()))
+                    .is_some_and(|(([dw, dh], _), ([ow, oh], _))| dw >= ow && dh >= oh && (dw > ow || dh > oh))
         });
         let result = exact.or_else(|| screen.map(|(_, result)| result)).or_else(|| app.session.cooked.nodes.get(&node))?;
-        let get = |port: usize| result.outputs.get(port)?.as_image().map(|image| (port, image));
-        let (port, image) = get(port).or_else(|| get(0))?;
+        let get = |port: usize| result.outputs.get(port)?.ready_image().map(|image| (port, image));
+        let (port, image) = if result.outputs.get(port).is_some_and(|output| output.image_info().is_some()) { get(port) } else { get(0) }?;
         let base = result.output_base(port)?;
         let format = base.format;
         let levels = match format {

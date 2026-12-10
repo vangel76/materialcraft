@@ -40,13 +40,14 @@ pub(super) struct BlurDevice {
     pub opened: Opened,
     windows: BlurWindows,
     layout: wgpu::BindGroupLayout,
-    name: String,
+    pub(super) name: String,
     pipeline: wgpu::ComputePipeline,
     pub(super) normalized: wgpu::Buffer,
     pub(super) warp_pipeline: Option<wgpu::ComputePipeline>,
     pub(super) switch_pipeline: Option<wgpu::ComputePipeline>,
     pub(super) fx_map_pipeline: Option<wgpu::ComputePipeline>,
     pub(super) pixel_pipeline: Option<(String, wgpu::ComputePipeline)>,
+    pub(super) material_device: Option<super::material_device::MaterialDevice>,
     last: Option<(ImageBacking, wgpu::Buffer)>,
     warp_inputs: Vec<(ImageBacking, wgpu::Buffer)>,
 }
@@ -116,6 +117,7 @@ impl BlurDevice {
             switch_pipeline: None,
             fx_map_pipeline: None,
             pixel_pipeline: None,
+            material_device: None,
             last: None,
             warp_inputs: Vec::new(),
         })

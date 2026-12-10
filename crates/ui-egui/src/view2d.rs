@@ -75,7 +75,7 @@ enum StripTool {
 
 /// The window title of the 2D view: what it shows, then the view's name.
 pub fn title(app: &MaterialCraftApp) -> String {
-    let name = app.session.view2d_image().and_then(|(node, _)| shown_name(app, node));
+    let name = app.session.view2d_target().and_then(|(node, _)| shown_name(app, node));
     format!("{} - {}", name.unwrap_or_default(), tr("2D View"))
 }
 
@@ -134,6 +134,7 @@ pub(crate) fn fired(app: &mut MaterialCraftApp, id: &str) -> bool {
 /// The 2D view in `ui`: the top bar, the image, the panel row while an image shows with a panel on, the bottom bar.
 /// The bars take their content height and the image fills what they and the panel row leave.
 pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui) {
+    Shown::request_host(app, ui.ctx());
     let shown = Shown::current(app);
     let view = &app.session.view2d;
     let (information, histogram) = (shown.is_some() && view.information, shown.is_some() && view.histogram);

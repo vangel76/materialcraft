@@ -8,7 +8,7 @@ use crate::{
 };
 use craft_texture::{Image, Kind};
 use materialcraft_core::{Node, OutputFormat, Package, Value};
-use materialcraft_nodes::{CookContext, GraphVariables, find};
+use materialcraft_nodes::{CookContext, GraphVariables, atomic::{MaterialImage, MaterialInput, MaterialPass}, find};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -58,7 +58,7 @@ pub(crate) async fn cook_node<'a>(
     let definition = find(&node.def);
 
     // Gather inputs by port order, with their keys
-    let mut inputs = Vec::new();
+    let mut sources = Vec::new();
     let mut input_formats = Vec::new();
     let mut incoming = Vec::new();
     let mut input_keys = Vec::new();
@@ -116,9 +116,9 @@ pub(crate) async fn cook_node<'a>(
                     };
                 }
             }
-            let stored = source.and_then(|(output, _, base)| output.texture(base.format));
-            let image = wired.map(|(image, format, _)| (image, format)).or(stored);
-            inputs.push(image.map(|(image, _)| image.clone()));
+            let stored = source.and_then(|(output, _, base)| output.material_input(base.format));
+            let image = wired.map(|(image, format, _)| (MaterialInput::Host(image), format)).or(stored);
+            sources.push(image.map(|(input, _)| input));
             input_formats.push(image.map_or(OutputFormat::F32, |(_, format)| format));
         }
 
@@ -332,6 +332,75 @@ pub(crate) async fn cook_node<'a>(
     }
 
     let started_ms = now_ms();
+    if !node.disabled
+        && matches!(node.def.as_str(), "blend" | "gradient_map" | "normal")
+        && let Some(executor) = options.blur_executor
+        && let Some(definition) = definition
+    {
+        let context = CookContext {
+            input_formats: &input_formats, format: base.format, w, h, seed, tile,
+            inputs: &[], params: &parameters, resource: &|_| None, vars: &bindings,
+        };
+        if let Some((pass, kind)) = MaterialPass::prepare(&node.def, &context, &sources)
+            && let Some((plane, execution)) = executor.material_pass(&pass, &sources, [w, h], kind, base.format, options.cancel)
+        {
+            if let Some(work) = options.device_work {
+                work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(&node.def, &execution);
+            }
+            if let Some(count) = options.gpu_progress {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            let fallback_inputs: Vec<_> = incoming.iter().map(|slot| slot.map(|(output, base)| (output.clone(), base.format))).collect();
+            let fallback_parameters = parameters.clone();
+            let opacity_can_change = dynamic_blend_opacity && node.def == "blend";
+            let format = base.format;
+            let image = MaterialImage::new([w, h], kind, plane, move || {
+                let images = fallback_inputs.iter().map(|slot| slot.as_ref().and_then(|(output, format)| output.texture(*format)).map(|(image, _)| image.clone())).collect::<Vec<_>>();
+                let variables = BTreeMap::new();
+                let context = CookContext {
+                    input_formats: &input_formats, format, w, h, seed, tile,
+                    inputs: &images, params: &fallback_parameters, resource: &|_| None, vars: &variables,
+                };
+                let result = if opacity_can_change { materialcraft_nodes::atomic::blend_with_opacity(&context, true) } else { (definition.cook)(&context) };
+                result.ok()?.into_iter().next().map(|image| crate::output_precision::apply(image, format))
+            });
+            inspection_parameters(node, &mut parameters);
+            let result = NodeResult {
+                base, base_values, parameters, outputs: Arc::new(vec![NodeOutput::Device(Arc::new(image))]),
+                output_bases: None, error: None, ms: (now_ms() - started_ms) as f32, key, cached: false, gpu: Some(Arc::new(execution)),
+            };
+            reuse.record(&result);
+            return result;
+        }
+    }
+    if matches!(node.def.as_str(), "dot" | "output")
+        && let Some(Some((NodeOutput::Device(source), _))) = incoming.first()
+        && source.size == [w, h]
+    {
+        let image = if node.def == "dot" || options.depth != 0 {
+            NodeOutput::Device(source.clone())
+        } else if let Some(image) = materialize(source, options) {
+            NodeOutput::Image(image.clone())
+        } else {
+            return fail("material output could not be read".into(), key);
+        };
+        inspection_parameters(node, &mut parameters);
+        let result = NodeResult {
+            base, base_values, parameters, outputs: Arc::new(vec![image]),
+            output_bases: None, error: None, ms: (now_ms() - started_ms) as f32, key, cached: false, gpu: None,
+        };
+        reuse.record(&result);
+        return result;
+    }
+
+    let mut inputs: Vec<_> = sources.iter().copied().map(|image| match image {
+        Some(MaterialInput::Host(image)) => Some(image.clone()),
+        Some(MaterialInput::Device(image)) if !node.disabled => materialize(image, options).cloned(),
+        _ => None,
+    }).collect();
+    if !node.disabled && sources.iter().zip(&inputs).any(|(source, host)| source.is_some() && host.is_none()) {
+        return fail("material input could not be read".into(), key);
+    }
     let mut output_bases: Option<Arc<[_]>> = None;
     let mut gpu = None;
     let result: Result<Vec<NodeOutput>, String> = if node.disabled {
@@ -558,6 +627,16 @@ pub(crate) async fn cook_node<'a>(
     };
     reuse.record(&result);
     result
+}
+
+fn materialize<'a>(image: &'a MaterialImage, options: &Options<'_>) -> Option<&'a Image> {
+    let host = image.host()?;
+    let bytes = image.take_download_bytes();
+    if bytes != 0 && let Some(work) = options.device_work {
+        let mut work = work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        work.readback_bytes = work.readback_bytes.saturating_add(bytes);
+    }
+    Some(host)
 }
 
 // Image reads inside an instance retain the caller texture's dimensions, depth and available mip levels.

@@ -9,7 +9,7 @@ use craft_host::queue::Cancel;
 use craft_ui::primitives::{LoadFailure, LoadedPicture, Revision, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails, thumb_image};
 use craft_ui::shell::ThumbKey;
 use egui::ColorImage;
-use materialcraft_engine::NodeLibrary;
+use materialcraft_engine::{NodeLibrary, eval::NodeOutput};
 use materialcraft_engine::image::{Image, Kind};
 use materialcraft_engine::nodes::{CookContext, catalog, resolve_params};
 
@@ -56,7 +56,7 @@ pub struct NodeThumb {
 /// A node output's image as a thumbnail source: it renders `ThumbRender::Ready` on the UI thread.
 pub struct NodeFace<'a> {
     /// The cooked output.
-    pub image: &'a Image,
+    pub output: &'a NodeOutput,
 }
 
 impl ThumbSource<NodeThumb> for NodeFace<'_> {
@@ -66,7 +66,17 @@ impl ThumbSource<NodeThumb> for NodeFace<'_> {
     }
 
     fn render(&self, _key: &NodeThumb, request: &ThumbRequest) -> ThumbRender {
-        ThumbRender::Ready(color_image(self.image, request.side))
+        if let Some(image) = self.output.ready_image() {
+            return ThumbRender::Ready(color_image(image, request.side));
+        }
+        let output = self.output.clone();
+        let side = request.side;
+        ThumbRender::Later(Box::new(move |cancel: &Cancel| {
+            if cancel.is_cancelled() {
+                return Ok(LoadedPicture::Blank);
+            }
+            Ok(output.as_image().map_or(LoadedPicture::Blank, |image| LoadedPicture::Image(color_image(image, side))))
+        }))
     }
 }
 

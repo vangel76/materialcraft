@@ -56,6 +56,19 @@ pub trait BlurExecutor: Send + Sync {
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn material_pass(
+        &self,
+        _pass: &super::MaterialPass,
+        _inputs: &[Option<super::MaterialInput<'_>>],
+        _size: [u32; 2],
+        _kind: craft_texture::Kind,
+        _destination: OutputFormat,
+        _cancel: Option<&AtomicBool>,
+    ) -> Option<(std::sync::Arc<dyn super::MaterialPlane>, super::BlurExecution)> {
+        None
+    }
+
     /// Run connected same-grid filters with only their last result crossing back to the host
     fn gray_filters(&self, _inputs: &[&Image], _filters: &[super::GrayFilter], _cancel: Option<&AtomicBool>) -> Option<(Image, super::BlurExecution)> {
         None

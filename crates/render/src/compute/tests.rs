@@ -409,3 +409,49 @@ fn gray_filter_plan_reuses_packed_inputs_without_expanding_host_storage() {
     assert_eq!(actual, expected);
     assert_eq!(again, expected);
 }
+
+#[test]
+#[ignore = "requires an admitted compute adapter"]
+fn material_gradient_and_normal_feed_masked_blend_from_device_buffers() {
+    use materialcraft_core::Value;
+    use materialcraft_nodes::atomic::MaterialImage;
+
+    let executor = NativeFilters { force: true, device: Mutex::default() };
+    let source = Image::gray(128, 64, |x, y| ((x * 719 + y * 151) % 65536) as f32 / 65535.0).with_integer_sampling(true);
+    let mut cpu = vec![source.clone()];
+    let mut results = Vec::new();
+    let defaults = BTreeMap::new();
+
+    for (definition, params, pipeline_inputs) in [
+        ("gradient_map", BTreeMap::from([("interpolation".into(), Value::Enum(1))]), [Some(0), None, None]),
+        ("normal", BTreeMap::from([("height_alpha".into(), Value::Bool(true)), ("intensity".into(), Value::Float(1.7))]), [Some(0), None, None]),
+        ("blend", BTreeMap::from([("mode".into(), Value::Enum(2)), ("opacity".into(), Value::Float(0.39))]), [Some(1), Some(2), Some(0)]),
+    ] {
+        let definition = find(definition).unwrap();
+        let parameters = resolve_params(definition, &params);
+        let images = pipeline_inputs.map(|slot| slot.map(|i| cpu[i].clone()));
+        let context = CookContext {
+            w: 128, h: 64, format: OutputFormat::U16, seed: 0, tile: true, inputs: &images,
+            input_formats: &[OutputFormat::U16; 3], params: &parameters, resource: &|_| None, vars: &defaults,
+        };
+        let expected = output_precision::apply((definition.cook)(&context).unwrap().remove(0), OutputFormat::U16);
+        let inputs = pipeline_inputs.map(|slot| slot.map(|slot| if slot == 0 { MaterialInput::Host(&source) } else { MaterialInput::Device(&results[slot - 1]) }));
+        let (pass, kind) = MaterialPass::prepare(definition.id, &context, &inputs).unwrap();
+        let (plane, stats) = executor.material_pass(&pass, &inputs, [128, 64], kind, OutputFormat::U16, None).unwrap();
+        assert_eq!(stats.readback_bytes, 0, "an intermediate must remain on the device");
+        if definition.id == "blend" {
+            assert_eq!(stats.input_upload_bytes, 0, "both RGBA inputs and the mask are already on the device");
+            assert_eq!(stats.reused_input_bytes, 128 * 64 * (8 + 8 + 4));
+        }
+        cpu.push(expected);
+        results.push(MaterialImage::new([128, 64], kind, plane, || None));
+    }
+
+    for (image, expected) in results.iter().zip(&cpu[1..]) {
+        let got = image.host().unwrap();
+        assert_eq!(got.kind(), expected.kind());
+        assert!(got.integer_sampling());
+        let worst = got.data().iter().zip(expected.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(worst <= 1.01 / 65535.0, "stored channel error {worst}");
+    }
+}

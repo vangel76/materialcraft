@@ -120,10 +120,10 @@ impl MaterialKind {
     /// Build the graph face from a node and the evaluated port lists.
     pub(crate) fn new(app: &MaterialCraftApp, node: &Node, ins: Vec<Port>, outs: Vec<Port>) -> Self {
         let result = crate::cook::display_node(app, node.id);
-        let image = result.and_then(|r| r.outputs.first()).and_then(materialcraft_engine::eval::NodeOutput::as_image);
+        let image = result.and_then(|r| r.outputs.first()).and_then(materialcraft_engine::eval::NodeOutput::image_info);
         let graph = app.session.graph().ok();
         let bits = result.map_or_else(|| graph.as_ref().map_or("16", |g| g.format.bits()), |r| r.base.format.bits());
-        let footer = image.map(|image| format!("{}x{} - {}{bits}", image.width(), image.height(), if image.is_gray() { "L" } else { "C" }));
+        let footer = image.map(|([w, h], kind)| format!("{w}x{h} - {}{bits}", if kind == materialcraft_engine::image::Kind::Gray { "L" } else { "C" }));
         let value = result.and_then(|r| r.outputs.first()).and_then(materialcraft_engine::eval::NodeOutput::as_value).map(super::value_text::value_text);
         let status = result
             .map(|r| if r.error.is_some() { "warning".to_string() } else { "".to_string() })
@@ -153,9 +153,10 @@ impl MaterialKind {
                 return None;
             }
             let result = crate::cook::display_node(app, id)?;
-            let image = result.outputs.first()?.as_image()?;
+            let output = result.outputs.first()?;
+            output.image_info()?;
             let key = NodeThumb { cook: result.key, port: 0 };
-            let state = app.thumbs.nodes(ctx).state(ctx, &NodeFace { image }, &key, &ThumbRequest::for_cell(NODE_W, ctx.pixels_per_point()), Priority::VISIBLE);
+            let state = app.thumbs.nodes(ctx).state(ctx, &NodeFace { output }, &key, &ThumbRequest::for_cell(NODE_W, ctx.pixels_per_point()), Priority::VISIBLE);
             state.shown().map(|texture| (texture.id, texture.uv()))
         });
     }

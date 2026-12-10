@@ -107,6 +107,12 @@ impl Cache {
         if !self.enabled() {
             return;
         }
+        if outputs.iter().any(|output| matches!(output, NodeOutput::Device(_))) {
+            // Current previews own their device buffers. History must not pin GPU allocations.
+            self.remove(key);
+            self.remember_live(key, &CachedOutputs { values: outputs, bases });
+            return;
+        }
         let local = outputs.iter().fold(bases.as_deref().map_or(0, std::mem::size_of_val), |size, output| size.saturating_add(output.value_bytes()));
         let mut standalone = local;
         let mut planes = Vec::new();

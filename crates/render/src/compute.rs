@@ -4,6 +4,7 @@ mod blur_submission;
 mod blur_windows;
 mod filter_device_state;
 mod fx_map_device;
+mod material_device;
 mod pixel_device;
 mod warp_device;
 mod window_buffer;
@@ -13,7 +14,7 @@ use craft_texture::Image;
 use filter_device_state::FilterDeviceState;
 use materialcraft_core::OutputFormat;
 use materialcraft_nodes::{
-    atomic::{BlurAxis, BlurExecution, BlurExecutor, GrayFilter, WarpSampling},
+    atomic::{BlurAxis, BlurExecution, BlurExecutor, GrayFilter, MaterialInput, MaterialPass, MaterialPlane, WarpSampling},
     function::PixelShader,
     pattern::GpuRaster,
 };
@@ -133,6 +134,20 @@ impl BlurExecutor for NativeFilters {
         self.run(samples, samples.saturating_mul(4), false, cancel, |device, cancelled| device.fx_map(batch, maximum, cancelled))
     }
 
+    fn material_pass(
+        &self,
+        pass: &MaterialPass,
+        inputs: &[Option<MaterialInput<'_>>],
+        size: [u32; 2],
+        kind: craft_texture::Kind,
+        destination: OutputFormat,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
+        let maximum = maximum_level(destination)?;
+        let pixels = u64::from(size[0]) * u64::from(size[1]);
+        self.run(pixels, pixels * 2, false, cancel, |device, cancelled| device.material(pass, inputs, size, kind, maximum, cancelled))
+    }
+
     fn gray_filters(&self, inputs: &[&Image], filters: &[GrayFilter], cancel: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {
         let grid = *inputs.first()?;
         if filters.len() < 2
@@ -158,14 +173,14 @@ fn maximum_level(format: OutputFormat) -> Option<u32> {
 }
 
 impl NativeFilters {
-    fn run(
+    fn run<T>(
         &self,
         pixels: u64,
         cold_work: u64,
         warp: bool,
         cancel: Option<&AtomicBool>,
-        submit: impl FnOnce(&mut BlurDevice, &dyn Fn() -> bool) -> Option<(Image, BlurExecution)>,
-    ) -> Option<(Image, BlurExecution)> {
+        submit: impl FnOnce(&mut BlurDevice, &dyn Fn() -> bool) -> Option<(T, BlurExecution)>,
+    ) -> Option<(T, BlurExecution)> {
         let mut slot = self.device.try_lock().ok()?;
         let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
         let too_small = if slot.cold() { cold_work < COLD_PIXEL_PASSES } else { pixels < WARM_PIXELS };
