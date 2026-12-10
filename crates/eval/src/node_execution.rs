@@ -268,6 +268,7 @@ pub(crate) async fn cook_node<'a>(
         0
     };
 
+    let keep_device_output = node.def == "dot" || options.depth != 0 || options.keep_device_outputs;
     let mut key = hash_of(&(
         &node.def,
         serde_json::to_string(&parameters).unwrap_or_default(),
@@ -296,6 +297,7 @@ pub(crate) async fn cook_node<'a>(
         subgraph_hash,
         // Child outputs can exceed the instance size, so their cap is independent of w/h.
         (node.def == "graph_instance").then(|| (options.max_size, serde_json::to_string(&options.environment).unwrap_or_default())),
+        (node.def == "output").then_some(keep_device_output),
         input_image.as_ref().map(|(image, upstream, bitmap, base_level)| (image_key(image, cache), upstream, bitmap, wired, base_level)),
         (variable_key(node, &parameters, &bindings), &instance_literals),
     ));
@@ -409,7 +411,7 @@ pub(crate) async fn cook_node<'a>(
         && let Some(Some((NodeOutput::Device(source), _))) = incoming.first()
         && source.size == [w, h]
     {
-        let image = if node.def == "dot" || options.depth != 0 {
+        let image = if keep_device_output {
             NodeOutput::Device(source.clone())
         } else if let Some(image) = materialize(source, options) {
             NodeOutput::Image(image.clone())

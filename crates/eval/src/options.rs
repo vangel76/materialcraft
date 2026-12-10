@@ -11,6 +11,8 @@ pub struct Options<'a> {
     /// Live count of completed device operations in the observed graph and its instances
     pub gpu_progress: Option<&'a std::sync::atomic::AtomicUsize>,
     pub blur_executor: Option<&'a dyn materialcraft_nodes::atomic::BlurExecutor>,
+    /// The desktop viewport can sample a material output on the cook device
+    pub keep_device_outputs: bool,
     pub(crate) device_work: Option<&'a std::sync::Mutex<crate::GpuWork>>,
     pub environment: materialcraft_core::EvaluationEnvironment,
     pub parent_tiling: Option<[bool; 2]>,
@@ -65,6 +67,7 @@ impl<'a> Options<'a> {
             observer: None,
             gpu_progress: None,
             blur_executor: None,
+            keep_device_outputs: false,
             device_work: None,
             environment: Default::default(),
             parent_tiling: None,

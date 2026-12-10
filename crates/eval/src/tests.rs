@@ -1,4 +1,5 @@
 mod font_resource;
+mod material_outputs;
 mod switch;
 
 use crate::{cache_key::graph_tree_hash, graph_instance::instances_reach};

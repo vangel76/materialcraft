@@ -220,6 +220,7 @@ pub fn drive(app: &mut MaterialCraftApp, ctx: &egui::Context) {
 fn start(app: &mut MaterialCraftApp, ctx: &egui::Context) {
     let screen = crate::screen_preview::Request::for_resize(app);
     let now = ctx.input(|i| i.time);
+    let keep_device_outputs = app.viewport_gpu_available();
     let s = &mut app.session;
     s.dirty = false;
     let pkg = s.pkg.clone();
@@ -271,6 +272,7 @@ fn start(app: &mut MaterialCraftApp, ctx: &egui::Context) {
         opts.observer = Some(&observer);
         opts.gpu_progress = Some(&gpu_count);
         opts.blur_executor = blur_executor.as_deref();
+        opts.keep_device_outputs = keep_device_outputs;
         opts.environment = environment;
         opts.cancel = Some(&thread_flag);
         let cooked = guard("cook", || {
