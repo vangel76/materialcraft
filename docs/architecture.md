@@ -68,11 +68,12 @@ holds weak references from the previous inspection, so releasing a preview relea
 Native editor and headless sessions can dispatch wide normalized Blur, axial Directional Blur and
 normalized grayscale Directional Warp to Vulkan. In a single-output instance, the evaluator can
 also submit connected same-size directional warps and unmasked grayscale Switch blends together.
-It finishes the deeper input chain first so a blend can consume each directional sample while its
-accumulator is live. Each pass stores its declared precision. The executor recycles a plane after its
-last reader, and the final plane crosses back to the host for CPU consumers and export.
-The render crate owns the optional device, pipelines, sampling windows, reusable working planes
-and a bounded pair of warp inputs. The evaluator checks its output cache before submitting work.
+Craft-Libs' `FilterPlan` schedules the dependent passes and assigns scratch planes after the last
+reader. MaterialCraft submits that schedule on its cook device. Each pass stores its declared
+precision. GPU warp input caching uses the shared `ImageBacking` identity, and packed inputs can
+upload without creating a retained float view. The final plane is read back for delivery as a
+graph image. The render crate owns the optional device, pipelines, sampling windows, and retained
+warp inputs. The evaluator checks its output cache before submitting work.
 A declined group continues through ordinary node evaluation. The browser and standalone engine use the CPU oracle.
 For eligibility, controls and measurements, see the [optimization handoff](optimization/README.md).
 
