@@ -7,7 +7,12 @@ use super::stamp_cache::{self, StampCache, Storage};
 use super::{catalog, footprint::SampleGrid, pattern_stamp::PatternStamp, pattern_visit::PatternVisit, raster, variables::PatternVariables};
 use crate::function::{EvaluationContext, EvaluationState, Program, compile_with_literal_inputs};
 use crate::random::FunctionRandom;
-use crate::{CookContext, CookResult};
+use crate::{
+    CookContext, CookResult,
+    atomic::{BlurExecution, BlurExecutor},
+};
+use materialcraft_core::OutputFormat;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // A 512-by-512 quadtree takes 349,525 visits. Retained, discarded and streamed
 // draws have bounded allowances. At most four terminal draws share a parent's
@@ -312,14 +317,33 @@ pub fn cook_with_bound_properties(context: &CookContext, base_level_only: &[bool
 
 /// Cook the image and report live drawing inputs for a downstream pattern.
 pub fn cook_with_image_dependencies(context: &CookContext, base_level_only: &[bool], bound_property: bool) -> Result<(craft_texture::Image, bool), String> {
-    evaluate(context, base_level_only, MAX_VISITS, bound_property)
+    cook_with_executor(context, base_level_only, bound_property, OutputFormat::Inherit, None, None).map(|(image, bound, _)| (image, bound))
+}
+
+pub fn cook_with_executor(
+    context: &CookContext,
+    base_level_only: &[bool],
+    bound_property: bool,
+    format: OutputFormat,
+    executor: Option<&dyn BlurExecutor>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(craft_texture::Image, bool, Option<BlurExecution>), String> {
+    evaluate(context, base_level_only, MAX_VISITS, bound_property, format, executor, cancel)
 }
 
 pub(super) fn cook_with_visit_limit(context: &CookContext, base_level_only: &[bool], visit_limit: usize, bound_property: bool) -> CookResult {
-    evaluate(context, base_level_only, visit_limit, bound_property).map(|(image, _)| vec![image])
+    evaluate(context, base_level_only, visit_limit, bound_property, OutputFormat::Inherit, None, None).map(|(image, _, _)| vec![image])
 }
 
-fn evaluate(context: &CookContext, base_level_only: &[bool], visit_limit: usize, bound_property: bool) -> Result<(craft_texture::Image, bool), String> {
+fn evaluate(
+    context: &CookContext,
+    base_level_only: &[bool],
+    visit_limit: usize,
+    bound_property: bool,
+    format: OutputFormat,
+    executor: Option<&dyn BlurExecutor>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(craft_texture::Image, bool, Option<BlurExecution>), String> {
     let Some(Value::PatternGraph(graph)) = context.params.get("pattern") else {
         return Err("missing pattern graph".into());
     };
@@ -961,14 +985,17 @@ fn evaluate(context: &CookContext, base_level_only: &[bool], visit_limit: usize,
         .or_else(|| repeated_six_level.and_then(|runs| runs.finish(&stamps, repeated_roots.unwrap_or_default())))
         .or_else(|| repeated_roots.and_then(|repeats| super::repeated_quadrants::runs(context, &stamps, repeats, max_depth)))
         .or_else(|| quadrant_fork.and_then(|fork| fork.runs(&stamps)));
-    let image = raster::render(
-        context,
-        mixed_groups.as_deref().unwrap_or(&groups),
-        &opacities,
-        nonfinite_gray_opacity,
-        base_level_only,
-        runtime_image_selector,
-        &mut raster_work,
-    )?;
-    Ok((image, variables.bound_draw))
+    let groups = mixed_groups.as_deref().unwrap_or(&groups);
+    if !raster_work.streaming
+        && !nonfinite_gray_opacity
+        && let Some(executor) = executor
+        && let Some((image, execution)) = raster::render_gpu(context, groups, &opacities, format, executor, cancel)
+    {
+        return Ok((image, variables.bound_draw, Some(execution)));
+    }
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err("cook cancelled".into());
+    }
+    let image = raster::render(context, groups, &opacities, nonfinite_gray_opacity, base_level_only, runtime_image_selector, &mut raster_work)?;
+    Ok((image, variables.bound_draw, None))
 }

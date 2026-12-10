@@ -10,6 +10,12 @@ pub(super) struct Plane {
 }
 
 impl Plane {
+    pub(super) fn affine(&self, [x, y]: [u32; 2], origin: [f64; 2]) -> [f32; 3] {
+        let dx = f64::from(x) + 0.5 - origin[0];
+        let dy = f64::from(y) + 0.5 - origin[1];
+        [self.step[0] as f32, self.step[1] as f32, (self.base + dx * self.step[0] + dy * self.step[1]) as f32]
+    }
+
     pub(super) fn y_term(&self, y: u32, dy: f64) -> f64 {
         dy * self.step[1] + self.pair_offset[1][(y & 1) as usize]
     }

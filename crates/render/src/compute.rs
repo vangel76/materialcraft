@@ -3,6 +3,7 @@ mod blur_device;
 mod blur_submission;
 mod blur_windows;
 mod filter_device_state;
+mod fx_map_device;
 mod pixel_device;
 mod warp_device;
 mod window_buffer;
@@ -14,6 +15,7 @@ use materialcraft_core::OutputFormat;
 use materialcraft_nodes::{
     atomic::{BlurAxis, BlurExecution, BlurExecutor, GrayFilter, WarpSampling},
     function::PixelShader,
+    pattern::GpuRaster,
 };
 use std::sync::{
     Arc, Mutex,
@@ -87,6 +89,19 @@ impl BlurExecutor for NativeFilters {
 
         // Reuse the filter device and its existing warm/cold scheduling.
         self.run(pixels, pixels, false, cancel, |device, cancelled| device.pixel_processor(shader, size, maximum, cancelled))
+    }
+
+    fn fx_map(&self, batch: &GpuRaster, format: OutputFormat, cancel: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {
+        let maximum = maximum_level(format)?;
+        let pixels = u64::from(batch.size[0]) * u64::from(batch.size[1]);
+        if batch.stamps.is_empty() || pixels > (MAX_PLANE_BYTES / size_of::<f32>()) as u64 {
+            return None;
+        }
+        // Tile coverage is a better dispatch estimate than output area for overlapping stamps
+        let tiles = batch.size.map(|side| side.div_ceil(materialcraft_nodes::pattern::TILE_SIDE));
+        let visits = batch.tiles.len() as u64 - u64::from(tiles[0]) * u64::from(tiles[1]) - 1;
+        let samples = visits * u64::from(materialcraft_nodes::pattern::TILE_SIDE.pow(2));
+        self.run(samples, samples, false, cancel, |device, cancelled| device.fx_map(batch, maximum, cancelled))
     }
 
     fn gray_filters(&self, inputs: &[&Image], filters: &[GrayFilter], cancel: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {

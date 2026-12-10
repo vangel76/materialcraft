@@ -5,6 +5,7 @@ mod conditional_tint;
 mod coordinates;
 mod evaluation;
 mod footprint;
+mod gpu_raster;
 mod mixed_depth_runs;
 mod pattern_stamp;
 mod pattern_visit;
@@ -23,7 +24,8 @@ mod variables;
 pub use crate::atomic::input_resize::direct_background_sample;
 pub use catalog::{definition, definitions};
 pub(crate) use evaluation::cook;
-pub use evaluation::{cook_with_base_level_inputs, cook_with_bound_properties, cook_with_image_dependencies};
+pub use evaluation::{cook_with_base_level_inputs, cook_with_bound_properties, cook_with_executor, cook_with_image_dependencies};
+pub use gpu_raster::{GpuRaster, TILE_SIDE};
 
 #[cfg(test)]
 mod tests;

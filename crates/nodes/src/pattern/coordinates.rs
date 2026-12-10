@@ -103,6 +103,19 @@ impl PixelPlanes {
         })
     }
 
+    pub fn affine(&self, [x, y]: [u32; 2]) -> [[f32; 3]; 2] {
+        match &self.mapping {
+            Mapping::Aligned { axes, swap } => {
+                let mut terms = [[axes[0].step as f32, 0.0, axes[0].sample(x)], [0.0, axes[1].step as f32, axes[1].sample(y)]];
+                if *swap {
+                    terms.swap(0, 1);
+                }
+                terms
+            }
+            Mapping::Oblique { planes, origin } => planes.each_ref().map(|plane| plane.affine([x, y], *origin)),
+        }
+    }
+
     pub fn covers_any(&self, bounds: [[u32; 2]; 2], circular: bool) -> bool {
         let [[left, right], [top, bottom]] = self.clip(bounds);
         if left >= right || top >= bottom {

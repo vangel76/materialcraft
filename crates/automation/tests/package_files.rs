@@ -237,3 +237,36 @@ mod gpu_pixel_processor {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a hardware compute adapter"]
+fn clouds_2_draws_all_three_fx_maps_on_gpu() {
+    use materialcraft_engine::{NodeLibrary, file_cmds};
+    use std::sync::Arc;
+
+    let mut cpu = Session::with_library(Package::new("Clouds 2"), Arc::new(NodeLibrary::default()));
+    file_cmds::open_file(&mut cpu, "sbs://clouds_2.sbs").unwrap();
+    cpu.graph_mut().unwrap().size = [12; 2];
+    let ids: Vec<_> = cpu.graph().unwrap().nodes.iter().filter(|node| node.def == "fx_map" || node.def == "output").map(|node| node.id).collect();
+    let mut gpu = Headless::new(Session::with_library(cpu.pkg.clone(), Arc::new(NodeLibrary::default())), Filesystem::Denied);
+
+    for seed in [0, 1] {
+        cpu.graph_mut().unwrap().seed = seed;
+        gpu.session.graph_mut().unwrap().seed = seed;
+        let start = std::time::Instant::now();
+        cpu.cook();
+        let cpu_time = start.elapsed();
+        let start = std::time::Instant::now();
+        let reply = gpu.command_run("graph.cook", json!({})).unwrap();
+        let gpu_time = start.elapsed();
+        assert_eq!(reply["gpuOperations"]["fx_map"], 3, "{reply}");
+        for id in &ids {
+            let expected = cpu.cooked.image(*id, 0).unwrap();
+            let actual = gpu.session.cooked.image(*id, 0).unwrap();
+            assert_eq!(actual.data().len(), expected.data().len());
+            let maximum = actual.data().iter().zip(expected.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(maximum <= 2.0 / 65535.0, "node {id:?}: max sample error {maximum}");
+        }
+        eprintln!("Clouds 2 seed {seed}: CPU {cpu_time:?}, GPU {gpu_time:?}");
+    }
+}

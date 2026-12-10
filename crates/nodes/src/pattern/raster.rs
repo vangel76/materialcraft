@@ -7,13 +7,18 @@ use super::{
     bitmap, blend,
     coordinates::PixelPlanes,
     footprint::Footprint,
+    gpu_raster::RasterPlan,
     pattern_stamp::{DrawRun, PatternStamp},
     region::Region,
     shape,
 };
-use crate::CookContext;
 use crate::atomic::input_resize::{InputResize, resized_input};
 use crate::function::flush_subnormal;
+use crate::{
+    CookContext,
+    atomic::{BlurExecution, BlurExecutor},
+};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // Keep the existing allowance on smaller images and the same allowed overdraw per pixel on larger ones
 const REFERENCE_SAMPLES: u64 = 256_000_000;
@@ -43,6 +48,30 @@ impl RasterWork {
     }
 }
 
+pub(super) fn render_gpu(
+    context: &CookContext,
+    groups: &[DrawRun<'_>],
+    opacities: &Result<Vec<f32>, String>,
+    format: OutputFormat,
+    executor: &dyn BlurExecutor,
+    cancel: Option<&AtomicBool>,
+) -> Option<(Image, BlurExecution)> {
+    if context.b("color_mode") || context.input(0).is_some() || !matches!(format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit) {
+        return None;
+    }
+    let [red, green, blue, _] = context.v4("background");
+    let background = flush_subnormal((red + green + blue) / 3.0);
+    if !background.is_finite() {
+        return None;
+    }
+    let size = craft_texture::clamp_size(context.w, context.h);
+    let mut plan = RasterPlan::new([size.0, size.1], background, cancel);
+    let mut work = RasterWork::new(context.w, context.h);
+    draw(context, groups, opacities, false, &[], false, &mut work, Some(&mut plan)).ok()?;
+    let batch = plan.finish()?;
+    executor.fx_map(&batch, format, cancel)
+}
+
 pub(super) fn render(
     context: &CookContext,
     groups: &[DrawRun<'_>],
@@ -52,20 +81,36 @@ pub(super) fn render(
     runtime_image_selector: bool,
     work: &mut RasterWork,
 ) -> Result<Image, String> {
+    draw(context, groups, opacities, nonfinite_gray_opacity, base_level_only, runtime_image_selector, work, None)?
+        .ok_or_else(|| "pattern rasterizer returned no image".into())
+}
+
+fn draw(
+    context: &CookContext,
+    groups: &[DrawRun<'_>],
+    opacities: &Result<Vec<f32>, String>,
+    nonfinite_gray_opacity: bool,
+    base_level_only: &[bool],
+    runtime_image_selector: bool,
+    work: &mut RasterWork,
+    mut plan: Option<&mut RasterPlan<'_>>,
+) -> Result<Option<Image>, String> {
     let (width, height) = craft_texture::clamp_size(context.w, context.h);
     let kind = if context.b("color_mode") { Kind::Color } else { Kind::Gray };
-    let background = if let Some(previous) = work.background.take() {
-        previous
+    let background = if plan.is_some() {
+        None
+    } else if let Some(previous) = work.background.take() {
+        Some(previous)
     } else if context.input(0).is_some_and(|image| image.kind() != kind) {
-        Image::filled(width, height, kind, [0.0; 4])
+        Some(Image::filled(width, height, kind, [0.0; 4]))
     } else {
-        resized_input(context, 0, InputResize::PatternBackground).unwrap_or_else(|| {
+        Some(resized_input(context, 0, InputResize::PatternBackground).unwrap_or_else(|| {
             let mut color = context.v4("background");
             if kind == Kind::Gray {
                 color[0] = (color[0] + color[1] + color[2]) / 3.0;
             }
             Image::filled(width, height, kind, color.map(flush_subnormal))
-        })
+        }))
     };
     if groups.iter().all(DrawRun::is_empty) {
         return Ok(background);
@@ -73,11 +118,9 @@ pub(super) fn render(
 
     let channels = kind.channels();
     let opacities = opacities.as_ref().map_err(Clone::clone)?;
-    let integer_sampling = background.integer_sampling();
-    let mut data = Arc::clone(background.shared_data());
-    drop(background);
-
-    let pixels = Arc::make_mut(&mut data);
+    let integer_sampling = background.as_ref().is_some_and(Image::integer_sampling);
+    let mut data = background.map(|image| Arc::clone(image.shared_data()));
+    let mut pixels = data.as_mut().map(Arc::make_mut);
     let render_region = Region::new(context.v4("render_region"))?;
     let span = render_region.period();
     let pixel_size = [span[0] / width as f32, span[1] / height as f32];
@@ -115,6 +158,11 @@ pub(super) fn render(
         ordered.sort_by_key(|(stamp, _)| draw_order(stamp));
     }
     for (stamp, selection) in traversal.chain(ordered) {
+        if let Some(plan) = &plan
+            && (stamp.pattern != 8 || plan.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)))
+        {
+            return Err("unsupported device stamp".into());
+        }
         if !stamp.center.iter().chain(&stamp.size).chain([&stamp.rotation, &stamp.variation]).all(|value| value.is_finite()) {
             return Err("pattern parameters must be finite".into());
         }
@@ -205,6 +253,16 @@ pub(super) fn render(
                 if top >= bottom || left >= right {
                     continue;
                 }
+                if let Some(plan) = &mut plan {
+                    let planes = planes.as_ref().ok_or("unsupported device coordinates")?;
+                    let tint = channel_tint[0];
+                    if !(0.0..=1.0).contains(&tint) {
+                        return Err("unsupported device tint".into());
+                    }
+                    plan.add([[left, right], [top, bottom]], planes, tint, stamp.blend == 0).ok_or("device stamp index overflowed")?;
+                    continue;
+                }
+
                 let paint_row =
                     |(offset, pixels): (usize, &mut [f32]), mut bitmap: Option<(&mut bitmap::Sampler<'_>, &mut bitmap::Mipmaps)>| -> Result<(), String> {
                         let y = top + offset as u32;
@@ -264,6 +322,7 @@ pub(super) fn render(
                         Ok(())
                     };
                 let stride = width as usize * channels;
+                let pixels = pixels.as_deref_mut().ok_or("missing pattern background")?;
                 let rows = &mut pixels[top as usize * stride..bottom as usize * stride];
                 // A stamp blends into independent rows, but overlapping stamps must finish in order.
                 // Bitmap sampling also updates a per-copy sampler and its shared mip cache.
@@ -279,7 +338,10 @@ pub(super) fn render(
         }
     }
 
-    Image::from_data(width, height, kind, data, &Limits::default()).map(|image| image.with_integer_sampling(integer_sampling)).map_err(|e| e.to_string())
+    data.map(|data| {
+        Image::from_data(width, height, kind, data, &Limits::default()).map(|image| image.with_integer_sampling(integer_sampling)).map_err(|e| e.to_string())
+    })
+    .transpose()
 }
 
 pub(super) fn depth_opacities(roughness: f32, max_depth: u32, opacity: f32) -> Result<Vec<f32>, String> {

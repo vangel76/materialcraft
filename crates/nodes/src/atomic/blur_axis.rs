@@ -51,6 +51,11 @@ pub trait BlurExecutor: Send + Sync {
         None
     }
 
+    /// Draw ordered grayscale stamps in disjoint image tiles.
+    fn fx_map(&self, _batch: &crate::pattern::GpuRaster, _format: OutputFormat, _cancel: Option<&AtomicBool>) -> Option<(Image, super::BlurExecution)> {
+        None
+    }
+
     /// Run connected same-grid filters with only their last result crossing back to the host
     fn gray_filters(&self, _inputs: &[&Image], _filters: &[super::GrayFilter], _cancel: Option<&AtomicBool>) -> Option<(Image, super::BlurExecution)> {
         None
