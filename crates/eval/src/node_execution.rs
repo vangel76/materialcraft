@@ -184,11 +184,12 @@ pub(crate) async fn cook_node<'a>(
     }
 
     let (w, h) = crate::node_size::limit(base.size, options.max_size);
+    let cancelled = || options.cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
     let fail = |message: String, key: u64| NodeResult {
         base,
         base_values: base_values.clone(),
         parameters: BTreeMap::new(),
-        outputs: Arc::new(vec![NodeOutput::Image(error_image(w, h)); output_ports.len().max(1)]),
+        outputs: if cancelled() { Arc::default() } else { Arc::new(vec![NodeOutput::Image(error_image(w, h)); output_ports.len().max(1)]) },
         output_bases: None,
         error: Some(message),
         ms: 0.0,
@@ -429,6 +430,9 @@ pub(crate) async fn cook_node<'a>(
             return result;
         }
     }
+    if cancelled() {
+        return fail("cook cancelled".into(), key);
+    }
     if matches!(node.def.as_str(), "dot" | "output")
         && let Some(Some((NodeOutput::Device(source), _))) = incoming.first()
         && source.size == [w, h]
@@ -494,6 +498,10 @@ pub(crate) async fn cook_node<'a>(
         };
         reuse.record(&result);
         return result;
+    }
+
+    if cancelled() {
+        return fail("cook cancelled".into(), key);
     }
 
     let mut host_variables;

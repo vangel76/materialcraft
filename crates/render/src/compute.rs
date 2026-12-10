@@ -221,8 +221,13 @@ impl NativeFilters {
         cancel: Option<&AtomicBool>,
         submit: impl FnOnce(&mut BlurDevice, &dyn Fn() -> bool) -> Option<(T, BlurExecution)>,
     ) -> Option<(T, BlurExecution)> {
-        let mut slot = self.device.try_lock().ok()?;
         let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+        if cancelled() {
+            return None;
+        }
+        // Branches share the device and its scratch buffers. Wait for the active filter so
+        // transient contention cannot decline a GPU-supported job.
+        let mut slot = self.device.lock().ok()?;
         let too_small = if slot.cold() && self.gpu.is_none() { cold_work < COLD_PIXEL_PASSES } else { pixels < WARM_PIXELS };
         if cancelled() || (!self.force && too_small) {
             return None;

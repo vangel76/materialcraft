@@ -5,6 +5,38 @@ use std::collections::BTreeMap;
 
 #[test]
 #[ignore = "requires an admitted compute adapter"]
+fn a_busy_filter_executor_waits_and_returns_a_device_plane() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let executor = NativeFilters::new(true, None);
+    let occupied = executor.device.lock().unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+
+    thread::scope(|scope| {
+        let executor = &executor;
+        let worker = scope.spawn(move || {
+            started_tx.send(()).unwrap();
+            let pass = MaterialPass::Uniform { color: [0.25, 0.5, 0.75, 1.0] };
+            let output = executor.material_pass(&pass, &[], [64; 2], Kind::Color, OutputFormat::U16, None);
+            done_tx.send(()).unwrap();
+            output
+        });
+
+        started_rx.recv().unwrap();
+        let finished_while_occupied = done_rx.recv_timeout(Duration::from_millis(100)).is_ok();
+        drop(occupied);
+
+        let result = worker.join().unwrap();
+        assert!(!finished_while_occupied, "a busy executor must wait rather than decline the filter");
+        let (plane, execution) = result.expect("the waiting filter must produce a GPU result");
+        assert_eq!(execution.dispatches, 1);
+        assert!(plane.download().is_some());
+    });
+}
+
+#[test]
+#[ignore = "requires an admitted compute adapter"]
 fn resident_switch_preserves_fractional_weights_at_u16_rounding_boundaries() {
     let executor = NativeFilters::new(true, None);
     let plane = |stride: u16| Image::gray(256, 256, |x, y| f32::from(((y * 256 + x) as u16).wrapping_mul(stride)) / 65535.0).with_integer_sampling(true);
