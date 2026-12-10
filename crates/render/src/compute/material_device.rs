@@ -1,7 +1,10 @@
 use super::blur_device::{BlurDevice, WORKGROUP_SIDE};
 use craft_gpu_device::{DeviceHealth, WaitOutcome};
 use craft_texture::{Image, ImageBacking, Kind, Limits};
-use materialcraft_nodes::atomic::{BlurExecution, MaterialInput, MaterialPass, MaterialPlane};
+use materialcraft_nodes::{
+    atomic::{BlurExecution, MaterialInput, MaterialPass, MaterialPlane},
+    function::GpuFunctionBinding,
+};
 use std::{
     sync::{
         Arc, OnceLock,
@@ -20,7 +23,6 @@ pub(super) struct MaterialDevice {
     pipeline: wgpu::ComputePipeline,
     empty: wgpu::Buffer,
     uploads: Vec<(ImageBacking, wgpu::Buffer)>,
-    thumbnail: Arc<OnceLock<wgpu::ComputePipeline>>,
 }
 
 struct BufferPlane {
@@ -36,6 +38,37 @@ struct BufferPlane {
 /// The storage plane for a viewport using the very same wgpu device.
 pub(crate) fn resident_plane<'a>(image: &'a materialcraft_nodes::atomic::MaterialImage, device: &wgpu::Device) -> Option<&'a wgpu::Buffer> {
     let plane = image.plane.as_any().downcast_ref::<BufferPlane>()?;
+    (&plane.device == device && plane.health.fault().is_none()).then_some(&plane.buffer)
+}
+
+struct ValueBuffer(BufferPlane);
+
+impl MaterialPlane for ValueBuffer {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn bytes(&self) -> u64 {
+        self.0.bytes()
+    }
+
+    fn download(&self) -> Option<Image> {
+        None
+    }
+
+    fn read_value(&self) -> Option<[f32; 4]> {
+        self.0.read(self.0.device.create_command_encoder(&Default::default()), &self.0.buffer, |mapped| {
+            bytemuck::try_from_bytes::<[f32; 4]>(mapped).ok().copied()
+        })
+    }
+}
+
+/// Buffer storage and encoding must match the generated function's binding.
+pub(super) fn function_buffer<'a>(plane: &'a dyn MaterialPlane, binding: &GpuFunctionBinding, device: &wgpu::Device) -> Option<&'a wgpu::Buffer> {
+    let plane = match binding {
+        GpuFunctionBinding::Image(_) => plane.as_any().downcast_ref::<BufferPlane>()?,
+        GpuFunctionBinding::Value(_) => &plane.as_any().downcast_ref::<ValueBuffer>()?.0,
+    };
     (&plane.device == device && plane.health.fault().is_none()).then_some(&plane.buffer)
 }
 
@@ -202,7 +235,7 @@ impl MaterialDevice {
             compilation_options: Default::default(),
             cache: None,
         });
-        Self { pipeline, empty: buffer(device, "Unused material input", 16, Usage::STORAGE), uploads: Vec::new(), thumbnail: Arc::new(OnceLock::new()) }
+        Self { pipeline, empty: buffer(device, "Unused material input", 16, Usage::STORAGE), uploads: Vec::new() }
     }
 
     fn input(
@@ -255,6 +288,22 @@ fn buffer(device: &wgpu::Device, label: &'static str, size: u64, usage: Usage) -
 }
 
 impl BlurDevice {
+    pub(super) fn function_output(&self, buffer: wgpu::Buffer, size: [u32; 2], kind: Option<Kind>) -> Arc<dyn MaterialPlane> {
+        let plane = BufferPlane {
+            buffer,
+            size,
+            kind: kind.unwrap_or(Kind::Color),
+            device: self.opened.device.clone(),
+            queue: self.opened.queue.clone(),
+            health: self.opened.health.clone(),
+            thumbnail: Arc::clone(&self.material_thumbnail),
+        };
+        match kind {
+            Some(_) => Arc::new(plane),
+            None => Arc::new(ValueBuffer(plane)),
+        }
+    }
+
     pub(super) fn material(
         &mut self,
         pass: &MaterialPass,
@@ -375,7 +424,7 @@ impl BlurDevice {
             buffer: output,
             size,
             kind,
-            thumbnail: Arc::clone(&material.thumbnail),
+            thumbnail: Arc::clone(&self.material_thumbnail),
         };
         let execution = BlurExecution {
             adapter: self.name.clone(),

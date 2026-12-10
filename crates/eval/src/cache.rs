@@ -107,7 +107,7 @@ impl Cache {
         if !self.enabled() {
             return;
         }
-        if outputs.iter().any(|output| matches!(output, NodeOutput::Device(_))) {
+        if outputs.iter().any(|output| matches!(output, NodeOutput::Device(_) | NodeOutput::DeviceValue(_))) {
             // Current previews own their device buffers. History must not pin GPU allocations.
             self.remove(key);
             self.remember_live(key, &CachedOutputs { values: outputs, bases });

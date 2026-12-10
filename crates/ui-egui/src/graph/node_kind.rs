@@ -124,7 +124,7 @@ impl MaterialKind {
         let graph = app.session.graph().ok();
         let bits = result.map_or_else(|| graph.as_ref().map_or("16", |g| g.format.bits()), |r| r.base.format.bits());
         let footer = image.map(|([w, h], kind)| format!("{w}x{h} - {}{bits}", if kind == materialcraft_engine::image::Kind::Gray { "L" } else { "C" }));
-        let value = result.and_then(|r| r.outputs.first()).and_then(materialcraft_engine::eval::NodeOutput::as_value).map(super::value_text::value_text);
+        let value = result.and_then(|r| r.outputs.first()).and_then(materialcraft_engine::eval::NodeOutput::ready_value).map(super::value_text::value_text);
         let status = result
             .map(|r| if r.error.is_some() { "warning".to_string() } else { "".to_string() })
             .filter(|s| !s.is_empty())
@@ -149,11 +149,16 @@ impl MaterialKind {
     /// Request a node picture only when the graph builds its visible row.
     pub(crate) fn prepare_thumbnail(&self, app: &MaterialCraftApp, ctx: &egui::Context, id: NodeId) {
         self.texture.get_or_init(|| {
+            let result = crate::cook::display_node(app, id)?;
+            let output = result.outputs.first()?;
+            if let materialcraft_engine::eval::NodeOutput::DeviceValue(value) = output {
+                let ctx = ctx.clone();
+                value.request_host(move || ctx.request_repaint());
+                return None;
+            }
             if !super::node_style::shows_preview(&self.outs) {
                 return None;
             }
-            let result = crate::cook::display_node(app, id)?;
-            let output = result.outputs.first()?;
             output.image_info()?;
             let key = NodeThumb { cook: result.key, port: 0 };
             let state =

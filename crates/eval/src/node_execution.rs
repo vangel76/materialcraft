@@ -18,10 +18,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-struct BoundVariables<'a> {
-    values: &'a BTreeMap<String, Value>,
-    fixed: &'a [String],
-    assigned_integers: &'a [String],
+pub(crate) struct BoundVariables<'a> {
+    pub(crate) values: &'a BTreeMap<String, Value>,
+    pub(crate) fixed: &'a [String],
+    pub(crate) assigned_integers: &'a [String],
 }
 
 impl GraphVariables for BoundVariables<'_> {
@@ -64,6 +64,8 @@ pub(crate) async fn cook_node<'a>(
     // Gather inputs by port order, with their keys
     let mut sources = Vec::new();
     let mut input_formats = Vec::new();
+    let mut image_outputs = Vec::new();
+    let mut resident_values = BTreeMap::new();
     let mut incoming = Vec::new();
     let mut input_keys = Vec::new();
     let mut base_level_only = [false; materialcraft_nodes::MAX_IMAGE_INPUTS + 1];
@@ -71,6 +73,8 @@ pub(crate) async fn cook_node<'a>(
     let mut variables = std::borrow::Cow::Borrowed(graph_variables);
     let mut fixed = std::borrow::Cow::Borrowed(options.literal_inputs.as_slice());
     let mut input_error = None;
+    let defer_values = !node.disabled && matches!(node.def.as_str(), "value_processor" | "pixel_processor") && options.blur_executor.is_some()
+        && node.bindings.is_empty() && node.functions.is_empty() && node.base.functions.is_empty();
     for port in input_ports {
         let connection = prepared.image_edge(node.id, &port.id);
         let source = connection.and_then(|connection| {
@@ -86,10 +90,17 @@ pub(crate) async fn cook_node<'a>(
 
         if let Some(expected) = port.value_type {
             let value = match output.as_ref() {
-                Some(NodeOutput::Value(value)) if materialcraft_core::ValueType::of(value) == Some(expected) => value.clone(),
-                Some(_) => {
-                    input_error = Some(format!("input `{}` requires {}", port.id, expected.label()));
+                Some(NodeOutput::DeviceValue(value)) if defer_values && value.kind == expected && !port.id.starts_with('$') => {
+                    resident_values.insert(port.id.as_str(), value);
                     expected.default_value()
+                }
+                Some(output) => {
+                    if let Some(value) = output.as_value().filter(|value| materialcraft_core::ValueType::of(value) == Some(expected)) {
+                        value.clone()
+                    } else {
+                        input_error = Some(format!("input '{}' requires {}", port.id, expected.label()));
+                        expected.default_value()
+                    }
                 }
                 None => expected.default_value(),
             };
@@ -99,7 +110,7 @@ pub(crate) async fn cook_node<'a>(
                 fixed.to_mut().retain(|name| name != &port.id);
             }
         } else {
-            if output.as_ref().is_some_and(|output| output.as_value().is_some()) && !matches!(node.def.as_str(), "output" | "dot") {
+            if output.as_ref().is_some_and(|output| output.is_value()) && !matches!(node.def.as_str(), "output" | "dot") {
                 input_error = Some(format!("input `{}` requires an image", port.id));
             }
 
@@ -123,6 +134,7 @@ pub(crate) async fn cook_node<'a>(
             let stored = source.and_then(|(output, _, base)| output.material_input(base.format));
             let image = wired.map(|(image, format, _)| (MaterialInput::Host(image), format)).or(stored);
             sources.push(image.map(|(input, _)| input));
+            image_outputs.push(output);
             input_formats.push(image.map_or(OutputFormat::F32, |(_, format)| format));
         }
 
@@ -435,6 +447,46 @@ pub(crate) async fn cook_node<'a>(
         return result;
     }
 
+    if !node.disabled
+        && matches!(node.def.as_str(), "value_processor" | "pixel_processor")
+        && let Some((output, execution)) = crate::gpu_function_execution::cook_gpu_function(
+            node.def == "value_processor", &parameters, &bindings, &resident_values, &sources, &image_outputs, &input_formats, [w, h], base, options,
+        )
+    {
+        if let Some(work) = options.device_work {
+            work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(&node.def, &execution);
+        }
+        if let Some(count) = options.gpu_progress {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        inspection_parameters(node, &mut parameters);
+        let result = NodeResult {
+            base,
+            base_values,
+            parameters,
+            outputs: Arc::new(vec![output]),
+            output_bases: (node.def == "pixel_processor" && !resident_values.is_empty()).then_some(Arc::from([crate::ResolvedBaseParameters { bound_image: true, ..base }])),
+            error: None,
+            ms: (now_ms() - started_ms) as f32,
+            key,
+            cached: false,
+            gpu: Some(Arc::new(execution)),
+        };
+        reuse.record(&result);
+        return result;
+    }
+
+    let mut host_variables;
+    let bindings = if resident_values.is_empty() {
+        bindings
+    } else {
+        host_variables = bindings.values.clone();
+        for (name, value) in resident_values {
+            let Some(value) = value.host() else { return fail(format!("input {name} could not be read"), key) };
+            host_variables.insert(name.to_owned(), value.clone());
+        }
+        BoundVariables { values: &host_variables, ..bindings }
+    };
     let value = if node.def == "value_processor" && !node.disabled {
         let sample = |single_read, index: usize, uv, bilinear, repeat| {
             if options.cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -493,7 +545,7 @@ pub(crate) async fn cook_node<'a>(
         value.map(|value| vec![NodeOutput::Value(value)])
     } else if matches!(node.def.as_str(), "output" | "dot")
         && let Some(Some((output, _))) = incoming.first()
-        && (output.as_value().is_some()
+        && (output.is_value()
             || matches!(output, NodeOutput::BaseLevel(stored) | NodeOutput::BoundBitmap { stored, .. } if (stored.width(), stored.height()) == (w, h)))
     {
         Ok(vec![(*output).clone()])

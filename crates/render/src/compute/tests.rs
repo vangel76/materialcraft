@@ -487,3 +487,48 @@ fn material_filters_keep_normalized_intermediates_on_the_device() {
         assert!(worst <= 1.01 / 65535.0, "stored channel error {worst}");
     }
 }
+
+#[test]
+#[ignore = "requires an admitted compute adapter"]
+fn device_function_value_feeds_a_resident_pixel_function() {
+    use materialcraft_core::{FunctionGraph, Value, ValueType};
+    use materialcraft_nodes::function::{EvaluationContext, EvaluationState, FunctionScope, compile, compile_gpu_function};
+
+    let executor = NativeFilters { force: true, device: Mutex::default(), gpu: None };
+    let input = Image::gray(8, 8, |x, y| ((x + 3 * y) % 17) as f32 / 16.0).with_integer_sampling(true);
+    let pass = MaterialPass::Blend { mode: 1, opacity: 0.39, alpha: false, color_blending: 0 };
+    let sources = [Some(MaterialInput::Host(&input)); 2];
+    let (source, _) = executor.material_pass(&pass, &sources, [8, 8], Kind::Gray, OutputFormat::U16, None).unwrap();
+
+    let mut function = FunctionGraph::constant(Value::Float2([-0.17, 0.62]));
+    let a = function.add("samplelum", &[function.output.unwrap()], Some(Value::Int2([0, 1])));
+    let uv = function.add_constant(Value::Float2([0.71, 0.24]));
+    let b = function.add("samplelum", &[uv], Some(Value::Int2([0, 2])));
+    function.output = Some(function.add("add", &[a, b], None));
+    let frame = EvaluationContext {
+        scope: FunctionScope::ValueProcessor, position: [0.0; 2], size: [8.0; 2],
+        images: &[], image_formats: &[OutputFormat::U16], tile: true, variables: &BTreeMap::new(),
+    };
+    let value_function = compile_gpu_function(&function, 0, &[], &frame, &[Some(([8, 8], Kind::Gray))], &BTreeMap::new(), None).unwrap();
+    let (value, value_work) = executor.gpu_function(&value_function, &[source.as_ref()], GpuFunctionOutput::Value, None).unwrap();
+    assert_eq!(value_work.reused_input_bytes, source.bytes());
+    assert_eq!(value_work.readback_bytes, 0);
+
+    let pixel = FunctionGraph::input("value", ValueType::Float);
+    let pixel_frame = EvaluationContext { scope: FunctionScope::PixelProcessor, ..frame };
+    let resident = BTreeMap::from([("value", (ValueType::Float, value_function.magnitude))]);
+    let pixel_function = compile_gpu_function(&pixel, 0, &[], &pixel_frame, &[], &resident, Some(true)).unwrap();
+    let (image, pixel_work) = executor
+        .gpu_function(&pixel_function, &[value.as_ref()], GpuFunctionOutput::Image { size: [8, 4], kind: Kind::Color, format: OutputFormat::U16 }, None)
+        .unwrap();
+    assert_eq!(pixel_work.reused_input_bytes, 16);
+    assert_eq!(pixel_work.readback_bytes, 0);
+
+    let downloaded = [source.download()];
+    let cpu_frame = EvaluationContext { images: &downloaded, ..frame };
+    let Value::Float(level) = compile(&function, 0).unwrap().evaluate(&cpu_frame, &mut EvaluationState::default()).unwrap() else { panic!("expected a float") };
+    assert_eq!(value.read_value().unwrap()[0].to_bits(), level.to_bits());
+    let image = image.download().unwrap();
+    let expected = output_precision::apply(Image::filled(8, 4, Kind::Color, [level, level, level, 1.0]), OutputFormat::U16);
+    assert_eq!(image, expected.with_integer_sampling(true));
+}

@@ -1,3 +1,4 @@
+use crate::DeviceValue;
 use craft_texture::{Image, Kind};
 use materialcraft_core::{OutputFormat, Value};
 use materialcraft_nodes::atomic::{MaterialImage, MaterialInput};
@@ -16,6 +17,7 @@ pub enum NodeOutput {
         texture_format: OutputFormat,
     },
     Value(Value),
+    DeviceValue(Arc<DeviceValue>),
 }
 
 impl NodeOutput {
@@ -23,7 +25,7 @@ impl NodeOutput {
         match self {
             Self::Image(image) | Self::BaseLevel(image) | Self::BoundBitmap { stored: image, .. } => Some(image),
             Self::Device(image) => image.host(),
-            Self::Value(_) => None,
+            Self::Value(_) | Self::DeviceValue(_) => None,
         }
     }
 
@@ -31,6 +33,20 @@ impl NodeOutput {
         match self {
             Self::Image(_) | Self::BaseLevel(_) | Self::BoundBitmap { .. } | Self::Device(_) => None,
             Self::Value(value) => Some(value),
+            Self::DeviceValue(value) => value.host(),
+        }
+    }
+
+    /// Identify value wires without mapping a device buffer.
+    pub fn is_value(&self) -> bool {
+        matches!(self, Self::Value(_) | Self::DeviceValue(_))
+    }
+
+    pub fn ready_value(&self) -> Option<&Value> {
+        match self {
+            Self::DeviceValue(value) => value.ready_host(),
+            Self::Value(value) => Some(value),
+            _ => None,
         }
     }
 
@@ -62,7 +78,7 @@ impl NodeOutput {
             Self::BoundBitmap { texture, texture_format, .. } => Some((texture, *texture_format)),
             Self::Image(image) | Self::BaseLevel(image) => Some((image, declared)),
             Self::Device(image) => image.host().map(|host| (host, declared)),
-            Self::Value(_) => None,
+            Self::Value(_) | Self::DeviceValue(_) => None,
         }
     }
 
@@ -88,6 +104,8 @@ impl PartialEq for NodeOutput {
         match (self, other) {
             (Self::Image(left), Self::Image(right)) | (Self::BaseLevel(left), Self::BaseLevel(right)) => left == right,
             (Self::Value(left), Self::Value(right)) => left == right,
+            (Self::DeviceValue(left), Self::DeviceValue(right)) => Arc::ptr_eq(left, right) || left.host().zip(right.host()).is_some_and(|(a, b)| a == b),
+            (Self::Value(left), Self::DeviceValue(right)) | (Self::DeviceValue(right), Self::Value(left)) => right.host() == Some(left),
             (Self::Device(left), Self::Device(right)) => Arc::ptr_eq(left, right) || left.host().zip(right.host()).is_some_and(|(a, b)| a == b),
             (Self::Image(left), Self::Device(right)) | (Self::Device(right), Self::Image(left)) => right.host() == Some(left),
             (Self::BoundBitmap { stored: a, texture: b, texture_format: c }, Self::BoundBitmap { stored: x, texture: y, texture_format: z }) => {

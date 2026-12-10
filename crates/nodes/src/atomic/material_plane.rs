@@ -13,6 +13,9 @@ use std::{
 pub trait MaterialPlane: Any + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn download(&self) -> Option<Image>;
+    fn read_value(&self) -> Option<[f32; 4]> {
+        None
+    }
     fn thumbnail(&self, _side: u32) -> Option<Vec<u8>> {
         None
     }

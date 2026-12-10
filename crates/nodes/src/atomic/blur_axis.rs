@@ -68,6 +68,17 @@ pub trait BlurExecutor: Send + Sync {
         None
     }
 
+    /// Evaluate a function with resident inputs, leaving its result on the same device.
+    fn gpu_function(
+        &self,
+        _shader: &crate::function::GpuFunction,
+        _inputs: &[&dyn super::MaterialPlane],
+        _output: crate::function::GpuFunctionOutput,
+        _cancel: Option<&AtomicBool>,
+    ) -> Option<(std::sync::Arc<dyn super::MaterialPlane>, super::BlurExecution)> {
+        None
+    }
+
     /// Run connected same-grid filters with only their last result crossing back to the host
     fn gray_filters(&self, _inputs: &[&Image], _filters: &[super::GrayFilter], _cancel: Option<&AtomicBool>) -> Option<(Image, super::BlurExecution)> {
         None

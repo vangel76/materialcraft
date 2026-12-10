@@ -5,11 +5,31 @@ use materialcraft_nodes::atomic::{BlurAxis, BlurExecution, BlurExecutor, Materia
 use std::any::Any;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
-struct TestExecutor;
+struct TestExecutor { functions: bool }
 
 impl BlurExecutor for TestExecutor {
     fn execute(&self, _: &Image, _: &[BlurAxis], _: OutputFormat, _: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {
         None
+    }
+
+    fn gpu_function(
+        &self,
+        _: &materialcraft_nodes::function::GpuFunction,
+        inputs: &[&dyn MaterialPlane],
+        output: materialcraft_nodes::function::GpuFunctionOutput,
+        _: Option<&AtomicBool>,
+    ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
+        use materialcraft_nodes::function::GpuFunctionOutput;
+        if !self.functions { return None; }
+        assert_eq!(inputs.len(), 1);
+        let plane: Arc<dyn MaterialPlane> = match output {
+            GpuFunctionOutput::Value => Arc::new(TestValue),
+            GpuFunctionOutput::Image { size, kind, .. } => {
+                assert!(inputs[0].as_any().is::<TestValue>());
+                Arc::new(TestPlane(Image::filled(size[0], size[1], kind, [0.0; 4])))
+            }
+        };
+        Some((plane, device_stats()))
     }
 
     fn material_pass(
@@ -23,7 +43,12 @@ impl BlurExecutor for TestExecutor {
     ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         let MaterialPass::Uniform { color } = pass else { return None };
         let image = materialcraft_nodes::output_precision::apply(Image::filled(width, height, kind, *color), format);
-        let stats = BlurExecution {
+        Some((Arc::new(TestPlane(image)), device_stats()))
+    }
+}
+
+fn device_stats() -> BlurExecution {
+    BlurExecution {
             adapter: "test".into(),
             dispatches: 1,
             input_upload_bytes: 0,
@@ -34,9 +59,16 @@ impl BlurExecutor for TestExecutor {
             encode_ms: 0.0,
             submit_to_host_ms: 0.0,
             device_pass_ms: None,
-        };
-        Some((Arc::new(TestPlane(image)), stats))
     }
+}
+
+struct TestValue;
+
+impl MaterialPlane for TestValue {
+    fn as_any(&self) -> &dyn Any { self }
+    fn bytes(&self) -> u64 { 16 }
+    fn download(&self) -> Option<Image> { panic!("a device value is not an image") }
+    fn read_value(&self) -> Option<[f32; 4]> { panic!("the pixel consumer must not read the value to the CPU") }
 }
 
 struct TestPlane(Image);
@@ -72,7 +104,7 @@ fn desktop_material_output_keeps_the_device_plane_when_headless_uses_the_same_ca
     let mut package = Package::new("Material");
     package.graphs.push(graph);
     let mut options = Options::new(&|_| None);
-    options.blur_executor = Some(&TestExecutor);
+    options.blur_executor = Some(&TestExecutor { functions: false });
     let cache = Mutex::new(Cache::default());
 
     options.keep_device_outputs = true;
@@ -102,7 +134,7 @@ fn value_processor_reads_only_texels_reached_by_its_function() {
     let mut package = Package::new("Material");
     package.graphs.push(graph);
     let mut options = Options::new(&|_| None);
-    options.blur_executor = Some(&TestExecutor);
+    options.blur_executor = Some(&TestExecutor { functions: false });
     let cache = Mutex::new(Cache::default());
 
     let position = Value::Float2([-0.25, 0.6]);
@@ -119,4 +151,36 @@ fn value_processor_reads_only_texels_reached_by_its_function() {
         assert!(plane.ready_host().is_none());
         assert_eq!(result.gpu_work.readback_bytes, bytes);
     }
+}
+
+#[test]
+fn value_processor_passes_a_device_value_to_a_pixel_processor_without_mapping_it() {
+    let mut graph = Graph::new("Material");
+    graph.size = [7; 2];
+    let source = graph.add_node("uniform", [0.0; 2]);
+    let value = graph.add_node("value_processor", [0.0; 2]);
+    let pixel = graph.add_node("pixel_processor", [0.0; 2]);
+    graph.connect(source, "output", value, "input0").unwrap();
+    graph.node_mut(pixel).unwrap().input_values.insert("level".into(), materialcraft_core::ValueType::Float);
+    graph.connect(value, "output", pixel, "level").unwrap();
+    let mut function = FunctionGraph::constant(Value::Float2([0.23, -0.7]));
+    let a = function.add("samplelum", &[function.output.unwrap()], Some(Value::Int2([0, 1])));
+    let uv = function.add_constant(Value::Float2([0.63, 0.28]));
+    let b = function.add("samplelum", &[uv], Some(Value::Int2([0, 3])));
+    function.output = Some(function.add("add", &[a, b], None));
+    graph.node_mut(value).unwrap().params.insert("function".into(), Value::Function(Box::new(function)));
+    let pixel_function = FunctionGraph::input("level", materialcraft_core::ValueType::Float);
+    graph.node_mut(pixel).unwrap().params.insert("function".into(), Value::Function(Box::new(pixel_function)));
+    let mut package = Package::new("Material");
+    package.graphs.push(graph);
+    let mut options = Options::new(&|_| None);
+    options.blur_executor = Some(&TestExecutor { functions: true });
+    let result = cook(&package, 0, &options, &Mutex::new(Cache::default()));
+
+    let NodeOutput::DeviceValue(device_value) = &result.nodes[&value].outputs[0] else { panic!("value was not on the device") };
+    let NodeOutput::Device(source_image) = &result.nodes[&source].outputs[0] else { panic!("source was not on the device") };
+    assert!(matches!(result.nodes[&pixel].outputs[0], NodeOutput::Device(_)));
+    assert!(source_image.ready_host().is_none());
+    assert!(device_value.ready_host().is_none());
+    assert_eq!(result.gpu_work.readback_bytes, 0);
 }
