@@ -1,9 +1,13 @@
 use super::blur_device::{BlurDevice, WORKGROUP_SIDE};
-use craft_gpu_device::DeviceHealth;
+use craft_gpu_device::{DeviceHealth, WaitOutcome};
 use craft_texture::{Image, ImageBacking, Kind, Limits};
 use materialcraft_nodes::atomic::{BlurExecution, MaterialInput, MaterialPass, MaterialPlane};
 use std::{
-    sync::{Arc, OnceLock, mpsc},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
@@ -53,6 +57,41 @@ impl MaterialPlane for BufferPlane {
                 Kind::Color => Image::from_unorm16(w, h, self.kind, bytemuck::try_cast_slice::<_, u16>(mapped).ok()?.to_vec(), &Limits::default()),
             };
             image.ok().map(|image| image.with_integer_sampling(true))
+        })
+    }
+
+    fn read_texels(&self, texels: &[[u32; 2]], pixels: &mut [[f32; 4]], cancel: Option<&AtomicBool>) -> Option<u64> {
+        if self.health.fault().is_some()
+            || texels.is_empty()
+            || texels.len() != pixels.len()
+            || texels.iter().any(|&[x, y]| x >= self.size[0] || y >= self.size[1])
+        {
+            return None;
+        }
+        let stride = if self.kind == Kind::Gray { 4 } else { 8 };
+        let bytes = texels.len() as u64 * stride;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let readback = buffer(&self.device, "Material texel readback", bytes, Usage::COPY_DST | Usage::MAP_READ);
+        for (index, &[x, y]) in texels.iter().enumerate() {
+            let offset = (u64::from(y) * u64::from(self.size[0]) + u64::from(x)) * stride;
+            encoder.copy_buffer_to_buffer(&self.buffer, offset, &readback, index as u64 * stride, stride);
+        }
+        self.map_readback(encoder, &readback, cancel, |mapped| {
+            match self.kind {
+                Kind::Gray => {
+                    let samples = bytemuck::try_cast_slice::<_, f32>(mapped).ok()?;
+                    for (pixel, &gray) in pixels.iter_mut().zip(samples) {
+                        *pixel = [gray, gray, gray, 1.0];
+                    }
+                }
+                Kind::Color => {
+                    let samples = bytemuck::try_cast_slice::<_, [u16; 4]>(mapped).ok()?;
+                    for (pixel, &codes) in pixels.iter_mut().zip(samples) {
+                        *pixel = codes.map(|code| f32::from(code) / f32::from(u16::MAX));
+                    }
+                }
+            }
+            Some(bytes)
         })
     }
 
@@ -113,13 +152,29 @@ impl BufferPlane {
         }
         let readback = buffer(&self.device, "Material readback", source.size(), Usage::COPY_DST | Usage::MAP_READ);
         encoder.copy_buffer_to_buffer(source, 0, &readback, 0, source.size());
+        self.map_readback(encoder, &readback, None, decode)
+    }
+
+    fn map_readback<T>(
+        &self,
+        encoder: wgpu::CommandEncoder,
+        readback: &wgpu::Buffer,
+        cancel: Option<&AtomicBool>,
+        decode: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> Option<T> {
+        let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+        if cancelled() || self.health.fault().is_some() {
+            return None;
+        }
         let submission = self.queue.submit([encoder.finish()]);
         let (tx, rx) = mpsc::channel();
         let slice = readback.slice(..);
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        if !self.health.wait_timeout(&self.device, submission, Duration::from_secs(10)) || self.health.fault().is_some() {
+        if self.health.wait_timeout_cancelable(&self.device, submission, Duration::from_secs(10), &cancelled) != WaitOutcome::Finished
+            || self.health.fault().is_some()
+        {
             return None;
         }
         rx.try_recv().ok()?.ok()?;

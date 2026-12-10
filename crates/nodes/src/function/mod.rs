@@ -70,7 +70,7 @@ pub(crate) use pattern_expression::PatternExpression;
 pub use pixel_shader::{PixelShader, compile_pixel_shader};
 pub(crate) use processor::pixel_processor;
 pub use processor::{pixel_processor_with_dependencies, pixel_processor_with_executor};
-pub use program::Program;
+pub use program::{Program, ValueImageSampler};
 pub(crate) use reciprocal::divide as pixel_divide;
 pub use resolve_instances::{InstanceResolver, resolve_instances};
 pub(crate) use square_root::evaluate as pixel_sqrt;

@@ -435,7 +435,36 @@ pub(crate) async fn cook_node<'a>(
         return result;
     }
 
-    let mut inputs: Vec<_> = sources
+    let value = if node.def == "value_processor" && !node.disabled {
+        let sample = |single_read, index: usize, uv, bilinear, repeat| {
+            if options.cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                return Err("material evaluation cancelled".into());
+            }
+            let Some(source) = sources.get(index).copied().flatten() else { return Ok(None) };
+            let format = input_formats[index];
+            let host = match source {
+                MaterialInput::Host(image) => image,
+                MaterialInput::Device(image) => {
+                    // Repeated or dependent samples share the existing host view rather than
+                    // waiting for a separate GPU submission at each function instruction.
+                    if single_read && let Some((pixel, bytes)) = image.sample_uniform(uv, format, bilinear, repeat, options.cancel) {
+                        record_readback(bytes, options);
+                        return Ok(Some((pixel, image.kind)));
+                    }
+                    if options.cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                        return Err("material evaluation cancelled".into());
+                    }
+                    materialize(image, options).ok_or("material input could not be read")?
+                }
+            };
+            Ok(Some((materialcraft_nodes::sample_uniform(host, uv, format, bilinear, repeat), host.kind())))
+        };
+        Some(evaluate_value(&parameters, &bindings, seed, [w, h], sample, tile))
+    } else {
+        None
+    };
+    let image_sources = if value.is_some() { &[][..] } else { &sources };
+    let mut inputs: Vec<_> = image_sources
         .iter()
         .copied()
         .map(|image| match image {
@@ -444,7 +473,7 @@ pub(crate) async fn cook_node<'a>(
             _ => None,
         })
         .collect();
-    if !node.disabled && sources.iter().zip(&inputs).any(|(source, host)| source.is_some() && host.is_none()) {
+    if !node.disabled && image_sources.iter().zip(&inputs).any(|(source, host)| source.is_some() && host.is_none()) {
         return fail("material input could not be read".into(), key);
     }
     let mut output_bases: Option<Arc<[_]>> = None;
@@ -460,8 +489,8 @@ pub(crate) async fn cook_node<'a>(
     } else if node.def == "input_value" {
         let value = variables.get(&identifier(node)).or_else(|| parameters.get("default")).cloned().unwrap_or(Value::Float(0.0));
         Ok(vec![NodeOutput::Value(value)])
-    } else if node.def == "value_processor" {
-        evaluate_value(&parameters, &bindings, seed, [w, h], &inputs, &input_formats, tile).map(|value| vec![NodeOutput::Value(value)])
+    } else if let Some(value) = value {
+        value.map(|value| vec![NodeOutput::Value(value)])
     } else if matches!(node.def.as_str(), "output" | "dot")
         && let Some(Some((output, _))) = incoming.first()
         && (output.as_value().is_some()
@@ -677,14 +706,17 @@ pub(crate) async fn cook_node<'a>(
 
 fn materialize<'a>(image: &'a MaterialImage, options: &Options<'_>) -> Option<&'a Image> {
     let host = image.host()?;
-    let bytes = image.take_download_bytes();
+    record_readback(image.take_download_bytes(), options);
+    Some(host)
+}
+
+fn record_readback(bytes: u64, options: &Options<'_>) {
     if bytes != 0
         && let Some(work) = options.device_work
     {
         let mut work = work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         work.readback_bytes = work.readback_bytes.saturating_add(bytes);
     }
-    Some(host)
 }
 
 // Image reads inside an instance retain the caller texture's dimensions, depth and available mip levels.

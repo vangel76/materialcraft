@@ -467,6 +467,18 @@ fn material_filters_keep_normalized_intermediates_on_the_device() {
     assert_eq!(thumbnail.len(), (side * side * 4) as usize);
     assert!(thumbnail.into_iter().zip(expected.data()).all(|(byte, expected)| byte.abs_diff((expected * 255.0 + 0.5) as u8) <= 1));
 
+    for image in &results {
+        let downloaded = image.plane.download().unwrap();
+        for (uv, bilinear, repeat) in [([-0.54, 1.24], false, false), ([0.43, 0.61], false, true), ([-0.001, 1.002], true, true), ([0.18, 0.71], true, false)] {
+            let expected = materialcraft_nodes::sample_uniform(&downloaded, uv, OutputFormat::U16, bilinear, repeat);
+            let (sample, bytes) = image.sample_uniform(uv, OutputFormat::U16, bilinear, repeat, None).unwrap();
+            assert_eq!(sample.map(f32::to_bits), expected.map(f32::to_bits));
+            let stride = if downloaded.is_gray() { 4 } else { 8 };
+            assert_eq!(bytes, stride * if bilinear { 4 } else { 1 });
+        }
+        assert!(image.ready_host().is_none(), "reading texels must not populate the host plane");
+    }
+
     for (image, expected) in results.iter().zip(&cpu[1..]) {
         let got = image.host().unwrap();
         assert_eq!(got.kind(), expected.kind());

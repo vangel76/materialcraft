@@ -1,4 +1,5 @@
 use craft_texture::{Image, Kind};
+use materialcraft_core::OutputFormat;
 use std::{
     any::Any,
     fmt,
@@ -13,6 +14,10 @@ pub trait MaterialPlane: Any + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn download(&self) -> Option<Image>;
     fn thumbnail(&self, _side: u32) -> Option<Vec<u8>> {
+        None
+    }
+    /// Read only the addressed texels and report the size of the device transfer.
+    fn read_texels(&self, _texels: &[[u32; 2]], _pixels: &mut [[f32; 4]], _cancel: Option<&AtomicBool>) -> Option<u64> {
         None
     }
     fn bytes(&self) -> u64;
@@ -56,6 +61,21 @@ impl MaterialImage {
                 }
             })
             .as_ref()
+    }
+
+    /// Match the function sampler without creating a host copy of the full plane.
+    pub fn sample_uniform(&self, uv: [f32; 2], format: OutputFormat, bilinear: bool, repeat: bool, cancel: Option<&AtomicBool>) -> Option<([f32; 4], u64)> {
+        use crate::texture_sampler::{UniformSample, sample_uniform};
+        if let Some(host) = self.ready_host() {
+            return Some((sample_uniform(host, uv, format, bilinear, repeat), 0));
+        }
+        let Some(sample) = UniformSample::new(self.size, uv, bilinear, repeat) else {
+            return Some(([0.0, 0.0, 0.0, 1.0], 0));
+        };
+        let mut pixels = [[0.0; 4]; 4];
+        let count = sample.texels().len();
+        let bytes = self.plane.read_texels(sample.texels(), &mut pixels[..count], cancel)?;
+        Some((sample.filter(pixels, format), bytes))
     }
 
     pub fn take_download_bytes(&self) -> u64 {

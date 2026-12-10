@@ -115,7 +115,7 @@ fn fold(instruction: &Instruction, inputs: &[Value], frame: &EvaluationContext<'
                 | "not"
         )
     {
-        return operation::evaluate(instruction, inputs, &mut BTreeMap::new(), &mut crate::random::FunctionRandom::default(), frame, None).ok();
+        return operation::evaluate(instruction, inputs, &mut BTreeMap::new(), &mut crate::random::FunctionRandom::default(), frame, None, None).ok();
     }
     None
 }
