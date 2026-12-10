@@ -286,6 +286,11 @@ before launch to collect `devicePassMs` on adapters supporting timestamp queries
 return `gpu: null`. A graph instance reports its own host orchestration. Cook its source graph
 to inspect the child nodes individually. A node's existing `error` field reports evaluation failures.
 
+In the desktop window, `ui.inspect` reports the displayed 3D frame's `render3dBackend`
+(`gpu`, `cpu`, or `none`), its render time in `render3dMs`, `render3dFrames`,
+`render3dGpuFrames` and whether a frame or relief mesh is still in flight (`render3dBusy`).
+These fields describe the live view without downloading its pixels.
+
 ## Node library
 
 Every `.sbs` file in the library folder (`assets/sbs`, or `MATERIALCRAFT_SBS_DIR`; installed and

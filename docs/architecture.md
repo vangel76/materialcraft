@@ -315,8 +315,16 @@ through `ui.inspect` / `ui.set`). The dock (craft-ui) hosts eight panels around 
 panel. The graph editor lays nodes out in graph space, draws cards with thumbnails from the cook
 results (uploaded once per cache key), wires as cubic beziers between typed ports (hit-tested
 against the curve, so wires can be selected, deleted, swapped or split with a reroute dot), and turns
-gestures into commands only when they complete. See [wires-and-alpha.md](wires-and-alpha.md). The 3D view renders with `materialcraft-render`
-on the CPU: half resolution while the camera moves, 2×2 supersampled when it rests. Its state is
+gestures into commands only when they complete. See [wires-and-alpha.md](wires-and-alpha.md). In a
+compatible desktop window, `materialcraft-render` ray traces the 3D view on the same GPU device
+that cooks its material. It converts device planes to sampleable textures on the device and
+presents the frame through egui. Save Render, copy and screenshots read back the displayed frame.
+Tessellation uses the height map on the CPU worker to build the mesh used by the viewport,
+picking and geometry export. Wireframe, mesh diagnostics, ray-traced occlusion and shadows,
+and windows without a compatible GPU use the CPU renderer.
+
+The view adjusts render quality while the camera moves and uses the configured sample count at
+rest. Its state is
 `materialcraft_geom::view::View3d` (L0), so the engine edits it through `view.3d` and the renderer
 turns it into its settings (`Settings::for_view`) without either depending on the other. The
 grid, bounding box, light helpers and tangent space are lines the UI draws over the frame, cut
