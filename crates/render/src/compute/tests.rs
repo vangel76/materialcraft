@@ -401,6 +401,7 @@ fn gray_filter_plan_reuses_packed_inputs_without_expanding_host_storage() {
     let (again, warm) = executor.gray_filters(&inputs, &filters, None).unwrap();
 
     assert_eq!(cold.dispatches, 2);
+    assert_eq!(cold.input_upload_bytes, 2 * 64 * 64 * 4);
     assert_eq!(cold.readback_bytes, 64 * 64 * 4);
     assert_eq!(warm.input_upload_bytes, 0);
     assert_eq!(warm.reused_input_bytes, cold.input_upload_bytes);

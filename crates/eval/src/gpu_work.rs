@@ -52,3 +52,34 @@ impl GpuWork {
         self.readback_bytes = self.readback_bytes.saturating_add(execution.readback_bytes);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use materialcraft_core::OutputFormat;
+    use materialcraft_nodes::atomic::{GrayFilter, WarpSampling};
+
+    #[test]
+    fn filter_counts_exclude_a_branch_discarded_by_the_device_plan() {
+        let filters = [
+            GrayFilter::DirectionalWarp { source: 0, map: 1, sampling: WarpSampling::new(64, 64, 4.0, 0.0, [true; 2], OutputFormat::U16) },
+            GrayFilter::Switch { foreground: 0, background: 1, opacity: 0.5, destination: OutputFormat::U16 },
+        ];
+        let execution = BlurExecution {
+            adapter: String::new(),
+            dispatches: 1,
+            input_upload_bytes: 0,
+            reused_input_bytes: 0,
+            readback_bytes: 0,
+            window_uploads: 0,
+            setup_ms: 0.0,
+            encode_ms: 0.0,
+            submit_to_host_ms: 0.0,
+            device_pass_ms: None,
+        };
+        let mut work = GpuWork::default();
+        work.record_filters(2, &filters, &execution);
+        assert_eq!(work.operations, BTreeMap::from([("blend".into(), 1)]));
+        assert_eq!(work.dispatches, 1);
+    }
+}
