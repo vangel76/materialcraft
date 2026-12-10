@@ -28,6 +28,7 @@ impl BlurDevice {
         {
             return None;
         }
+        let resident = batch.source.and_then(|source| self.resident(source)).cloned();
         let pipeline = self.fx_map_pipeline.get_or_insert_with(|| {
             let code = concat!(include_str!("fx_map.wgsl"), include_str!("normalized_address.wgsl"), include_str!("normalized.wgsl"));
             let module = device
@@ -64,15 +65,14 @@ impl BlurDevice {
             usage: Usage::MAP_READ | Usage::COPY_DST,
             mapped_at_creation: false,
         });
-        let resident = batch.source.and_then(|source| self.resident(source));
         let upload =
             batch.source.filter(|_| resident.is_none()).map(|source| populate("FX-Map background", bytemuck::cast_slice(source.data()), Usage::STORAGE));
-        let source = resident.or(upload.as_ref()).unwrap_or(&self.normalized);
+        let source = resident.as_ref().or(upload.as_ref()).unwrap_or(&self.normalized);
         let buffers = [&settings, &stamp_buffer, &tile_buffer, &output, &self.normalized, source];
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("FX-Map bindings"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &std::array::from_fn::<_, 5, _>(|slot| wgpu::BindGroupEntry { binding: slot as u32, resource: buffers[slot].as_entire_binding() }),
+            entries: &std::array::from_fn::<_, 6, _>(|slot| wgpu::BindGroupEntry { binding: slot as u32, resource: buffers[slot].as_entire_binding() }),
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         {
