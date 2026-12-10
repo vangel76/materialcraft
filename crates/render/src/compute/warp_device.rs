@@ -79,7 +79,12 @@ impl BlurDevice {
         let queries = (timestamps_fit && device.features().contains(wgpu::Features::TIMESTAMP_QUERY))
             .then(|| device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("Filter timestamps"), ty: wgpu::QueryType::Timestamp, count: 2 }));
         let mut encoder = device.create_command_encoder(&Default::default());
-        buffers.extend((0..plan.working_planes()).map(|_| buffer("Grayscale filter plane", plane_bytes, Usage::STORAGE | Usage::COPY_SRC)));
+        for _ in 0..plan.working_planes() {
+            if cancelled() {
+                return None;
+            }
+            buffers.push(buffer("Grayscale filter plane", plane_bytes, Usage::STORAGE | Usage::COPY_SRC));
+        }
         for (index, pass) in plan.passes().iter().enumerate() {
             if cancelled() {
                 return None;
