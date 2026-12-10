@@ -103,6 +103,10 @@ impl PixelPlanes {
         })
     }
 
+    pub fn is_aligned(&self) -> bool {
+        matches!(self.mapping, Mapping::Aligned { .. })
+    }
+
     pub fn affine(&self, [x, y]: [u32; 2]) -> [[f32; 3]; 2] {
         match &self.mapping {
             Mapping::Aligned { axes, swap } => {

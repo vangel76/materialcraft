@@ -264,7 +264,7 @@ including work in nested graphs. The last compute readout shows the graph total 
 Pure scalar Pixel Processor programs that generate normalized grayscale images without input
 image sampling can use native GPU compute. The shared WGSL compiler binds the already resolved
 position-independent values as parameters. Unsupported programs continue through the CPU evaluator.
-Supported grayscale FX-Maps draw tent stamps on the native GPU. Connected normalized
+Supported grayscale FX-Maps draw built-in procedural stamps on the native GPU. Connected normalized
 backgrounds can reuse the previous map's device buffer and resize it during the draw.
 The `gpuOperations` object in `graph.cook` counts completed GPU evaluations by node definition
 across the entire traversal, including nested graph instances. An unchanged cook can return an empty object.

@@ -30,7 +30,12 @@ impl BlurDevice {
         }
         let resident = batch.source.and_then(|source| self.resident(source)).cloned();
         let pipeline = self.fx_map_pipeline.get_or_insert_with(|| {
-            let code = concat!(include_str!("fx_map.wgsl"), include_str!("normalized_address.wgsl"), include_str!("normalized.wgsl"));
+            let code = concat!(
+                include_str!("fx_map.wgsl"),
+                include_str!("fx_map_shape.wgsl"),
+                include_str!("normalized_address.wgsl"),
+                include_str!("normalized.wgsl")
+            );
             let module = device
                 .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("FX-Map stamp rasterizer"), source: wgpu::ShaderSource::Wgsl(code.into()) });
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

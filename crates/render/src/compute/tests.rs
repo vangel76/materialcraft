@@ -271,3 +271,81 @@ fn oversized_dispatch_declines_before_allocation_and_the_device_accepts_the_next
     assert!(device.filters(&[&image(512), &map], &warp, &map, &|| false).is_none());
     assert!(device.filters(&[&map, &map], &warp, &map, &|| false).is_some());
 }
+
+#[test]
+#[ignore = "requires an admitted compute adapter"]
+fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
+    use materialcraft_core::{PatternGraph, PatternNodeKind, Value};
+
+    let executor = NativeFilters { force: true, device: Mutex::default() };
+    let def = find("fx_map").unwrap();
+    let mut failures = Vec::new();
+
+    for pattern in 2..=19 {
+        let mixed = pattern == 19;
+        for (rotation, variation, blend) in [(0.0, 0.41, 0), (0.1375, 0.71, 2), (0.25, 1.0, 0)] {
+            let mut graph = PatternGraph::with_root(PatternNodeKind::Quadrant);
+            if mixed {
+                for (slot, pattern) in [2, 6, 9, 18].into_iter().enumerate() {
+                    let child = graph.add(PatternNodeKind::Quadrant).unwrap();
+                    graph.nodes[0].children[slot] = Some(child);
+                    graph.nodes[slot + 1].parameters = BTreeMap::from([
+                        ("patterntype".into(), Value::Int(pattern)),
+                        ("patternrotation".into(), Value::Float(rotation)),
+                        ("patternsize".into(), Value::Float2([1.37, 1.48])),
+                        ("patternsuppl".into(), Value::Float(variation)),
+                        ("blendingmode".into(), Value::Int(2)),
+                        ("opacity".into(), Value::Float4([0.63, 0.63, 0.63, 1.0])),
+                    ]);
+                }
+            }
+            graph.nodes[0].parameters = BTreeMap::from([
+                ("patterntype".into(), Value::Int(if mixed { 17 } else { pattern })),
+                ("patternsize".into(), Value::Float2([0.73, 0.81])),
+                ("frameoffset".into(), Value::Float2([0.33, -0.07])),
+                ("patternrotation".into(), Value::Float(rotation)),
+                ("patternsuppl".into(), Value::Float(variation)),
+                ("blendingmode".into(), Value::Int(blend)),
+                ("opacity".into(), Value::Float4([0.43, 0.43, 0.43, 1.0])),
+            ]);
+            let params = resolve_params(
+                def,
+                &BTreeMap::from([("pattern".into(), Value::PatternGraph(Box::new(graph))), ("background".into(), Value::Float4([0.07; 4]))]),
+            );
+            let vars = BTreeMap::from([("$tiling".into(), Value::Int(3))]);
+            let ctx = CookContext {
+                w: 128,
+                h: 64,
+                seed: 1,
+                format: OutputFormat::U16,
+                tile: true,
+                inputs: &[],
+                input_formats: &[],
+                params: &params,
+                vars: &vars,
+                resource: &|_| None,
+            };
+            let reference = output_precision::apply((def.cook)(&ctx).unwrap().remove(0), ctx.format);
+            let (actual, _, stats) = materialcraft_nodes::pattern::cook_with_executor(&ctx, &[], false, ctx.format, Some(&executor), None).unwrap();
+            assert!(reference.data().iter().any(|&pixel| pixel != reference.data()[0]), "empty test for {pattern}/{rotation}/{variation}");
+            assert_eq!(stats.map(|stats| stats.dispatches), Some(1), "GPU path for {pattern}/{rotation}/{variation}");
+            let code = |sample: f32| (sample * 65535.0).round() as u32;
+            let (pixel, maximum) = actual
+                .data()
+                .iter()
+                .zip(reference.data())
+                .enumerate()
+                .map(|(i, (&a, &b))| {
+                    assert!(a.is_finite() && b.is_finite());
+                    (i, code(a).abs_diff(code(b)))
+                })
+                .max_by_key(|&(_, diff)| diff)
+                .unwrap();
+            if maximum > 2 {
+                failures.push((pattern, rotation, variation, pixel, maximum));
+            }
+        }
+    }
+
+    assert!(failures.is_empty(), "CPU/GPU differences (pattern, rotation, variation, pixel, U16 codes): {failures:?}");
+}

@@ -59,7 +59,7 @@ pub(super) fn render_gpu(
     if context.b("color_mode")
         || !matches!(format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit)
         || groups.iter().all(DrawRun::is_empty)
-        || groups.iter().flat_map(DrawRun::draws).any(|(stamp, _)| stamp.pattern != 8)
+        || groups.iter().flat_map(DrawRun::draws).any(|(stamp, _)| !(2..=18).contains(&stamp.pattern))
     {
         return None;
     }
@@ -285,7 +285,7 @@ fn draw(
                     if !(-1.0..=1.0).contains(&tint) {
                         return Err("unsupported device tint".into());
                     }
-                    plan.add([[left, right], [top, bottom]], planes, tint, stamp.blend == 0).ok_or("device stamp index overflowed")?;
+                    plan.add([[left, right], [top, bottom]], planes, stamp, tint).ok_or("unsupported device stamp parameters")?;
                     continue;
                 }
 

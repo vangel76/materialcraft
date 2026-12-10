@@ -1,19 +1,19 @@
 use std::sync::atomic::AtomicBool;
 
-use super::coordinates::PixelPlanes;
+use super::{coordinates::PixelPlanes, pattern_stamp::PatternStamp, shape};
 use craft_texture::Image;
 use materialcraft_core::OutputFormat;
 
 pub const TILE_SIDE: u32 = 8;
 
-/// Grayscale tent stamps and the ordered stamp indices for each tile.
+/// Grayscale procedural stamps and the ordered stamp indices for each tile.
 pub struct GpuRaster<'a> {
     pub size: [u32; 2],
     pub background: f32,
     pub source: Option<&'a Image>,
     pub resize_format: OutputFormat,
     pub tiling: [bool; 2],
-    pub stamps: Vec<[u32; 12]>,
+    pub stamps: Vec<[u32; 16]>,
     pub tiles: Vec<u32>,
 }
 
@@ -30,11 +30,24 @@ impl<'a> RasterPlan<'a> {
         Self { batch, tiles: vec![Vec::new(); (columns * rows) as usize], tile_columns: columns, cancel }
     }
 
-    pub fn add(&mut self, [[left, right], [top, bottom]]: [[u32; 2]; 2], planes: &PixelPlanes, tint: f32, additive: bool) -> Option<()> {
+    pub fn add(&mut self, [[left, right], [top, bottom]]: [[u32; 2]; 2], planes: &PixelPlanes, stamp: &PatternStamp, tint: f32) -> Option<()> {
         let [[x_step, x_row, x_base], [y_step, y_row, y_base]] = planes.affine([left, top]);
         if [x_step, x_row, x_base, y_step, y_row, y_base].into_iter().any(|term| !term.is_finite()) {
             return None;
         }
+        let variation = stamp.variation;
+        let extra = match stamp.pattern {
+            // Applying a large wave frequency to affine f32 coordinates loses the phase
+            11 if variation <= 1.0 => shape::wave_cycles(variation),
+            11 => return None,
+            // Signed offsets accumulate. Use the existing CPU path outside the normalized range
+            17 | 18 if variation.abs() > 1.0 => return None,
+            _ => shape::inverse_width(stamp.pattern, variation),
+        };
+        if !extra.is_finite() {
+            return None;
+        }
+
         let index = u32::try_from(self.batch.stamps.len()).ok()?;
         self.batch.stamps.push([
             left,
@@ -48,7 +61,11 @@ impl<'a> RasterPlan<'a> {
             y_step.to_bits(),
             y_row.to_bits(),
             y_base.to_bits(),
-            f32::from(additive).to_bits(),
+            f32::from(stamp.blend == 0).to_bits(),
+            stamp.pattern as u32,
+            variation.to_bits(),
+            extra.to_bits(),
+            u32::from(planes.is_aligned()),
         ]);
         for y in top / TILE_SIDE..bottom.div_ceil(TILE_SIDE) {
             for x in left / TILE_SIDE..right.div_ceil(TILE_SIDE) {
@@ -59,7 +76,7 @@ impl<'a> RasterPlan<'a> {
     }
 
     pub fn finish(mut self) -> Option<GpuRaster<'a>> {
-        // Put offsets and indices in one storage buffer so the shader uses four storage bindings
+        // Put offsets and indices in one storage buffer to share a storage binding
         let offsets = self.tiles.len() + 1;
         let mut words = vec![0; offsets];
         for (tile, indices) in self.tiles.into_iter().enumerate() {

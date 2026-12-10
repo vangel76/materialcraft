@@ -1,0 +1,79 @@
+fn bell(radius_squared: f32) -> f32 {
+    let t = min(radius_squared, 1.0);
+    return fma(fma(fma(t - 4.0, t, 6.0), t, -4.0), t, 1.0);
+}
+
+fn brick_edge(coordinate: f32, inverse_width: f32) -> f32 {
+    let t = clamp((1.0 - abs(coordinate)) * inverse_width, 0.0, 1.0);
+    let square = t * t;
+    return fma(-2.0, square * t, 3.0 * square);
+}
+
+fn descending_fade(position: f32, inverse_width: f32) -> f32 {
+    var t = f32(position > 0.0);
+    if inverse_width != 0.0 {
+        t = clamp(position * inverse_width, 0.0, 1.0);
+    }
+    return fma(t * t, fma(2.0, t, -3.0), 1.0);
+}
+
+fn wave_coverage(x: f32, cycles: f32) -> f32 {
+    // Preserve the phase bits that the CPU gets from its widened product
+    let phase = x * cycles;
+    let low = fma(x, cycles, -phase);
+    let distance = abs((phase - round(phase)) + low);
+    let fraction = min(distance, 1.0 - distance);
+    let triangle = 1.0 - 4.0 * fraction;
+    let parabola = fma(-abs(triangle), triangle, 2.0 * triangle);
+    let correction = 0.22393668;
+    let wave = parabola * fma(correction, abs(parabola), 1.0 - correction);
+    return 0.5 * wave + 0.5;
+}
+
+fn shape_coverage(pattern: u32, u: f32, v: f32, radius_squared: f32, variation: f32, extra: f32) -> f32 {
+    let radial = max(0.0, 1.0 - radius_squared);
+    switch pattern {
+        case 2u, 3u: { return 1.0; }
+        case 4u: { return radial; }
+        case 5u: { return bell(radius_squared); }
+        case 6u: {
+            const falloff = 11.1f * 1.4426950408889634f;
+            return max(0.0, exp2(-falloff * radius_squared) - 0.0000151);
+        }
+        case 7u: {
+            let taper = max(0.0, 1.0 - sqrt(radius_squared));
+            let square = taper * taper;
+            return square * square;
+        }
+        case 8u: { return 1.0 - max(abs(u), abs(v)); }
+        case 9u: {
+            if variation <= 0.0 { return 1.0; }
+            return brick_edge(u, extra) * brick_edge(v, extra);
+        }
+        case 10u: { return (u + 1.0) * 0.5 * (1.0 - max(0.0, variation)); }
+        case 11u: { return radial * wave_coverage(u, extra); }
+        case 12u: { return bell(radius_squared) * descending_fade(u, extra); }
+        case 13u: {
+            let taper = 1.0 - abs(u);
+            return bell(radius_squared) * (taper * taper);
+        }
+        case 14u: {
+            let t = min(radius_squared, 1.0);
+            let ring = fma(fma(6.75, t, -13.5), t, 6.75) * t;
+            return ring * descending_fade((u + 1.0) * 0.5, extra);
+        }
+        case 15u: {
+            let tip = max(0.0, abs(u) - 0.77 * max(0.0, variation));
+            return max(0.0, fma(-20.0, fma(v, v, tip * tip), 1.0));
+        }
+        case 16u: { return max(0.0, 1.0 - sqrt(radius_squared)); }
+        case 17u: { return (u + 1.0) * 0.5; }
+        case 18u: { return sqrt(radial); }
+        default: { return 0.0; }
+    }
+}
+
+fn circular_shape(pattern: u32) -> bool {
+    return (pattern >= 3u && pattern <= 7u) ||
+        (pattern >= 11u && pattern <= 14u) || pattern == 16u || pattern == 18u;
+}

@@ -13,6 +13,7 @@ struct Stamp {
     bounds: vec4<u32>,
     u_tint: vec4<f32>,
     v_add: vec4<f32>,
+    shape: vec4<u32>,
 }
 
 @group(0) @binding(0) var<uniform> settings: Settings;
@@ -60,13 +61,27 @@ fn cook_fx_map(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_
             continue;
         }
         let offset = vec2<f32>(id.xy - stamp.bounds.xy);
-        let u = fma(offset.x, stamp.u_tint.x, fma(offset.y, stamp.u_tint.y, stamp.u_tint.z));
-        let v = fma(offset.x, stamp.v_add.x, fma(offset.y, stamp.v_add.y, stamp.v_add.z));
-        let radius = max(abs(u), abs(v));
-        if radius > 1.0 {
+        let local = vec2<f32>(
+            fma(offset.x, stamp.u_tint.x, fma(offset.y, stamp.u_tint.y, stamp.u_tint.z)),
+            fma(offset.x, stamp.v_add.x, fma(offset.y, stamp.v_add.y, stamp.v_add.z))
+        );
+        let aligned = stamp.shape.w != 0u;
+        if !aligned && any(abs(local) > vec2<f32>(1.0)) {
             continue;
         }
-        let value = (1.0 - radius) * stamp.u_tint.w;
+        // Aligned stamp bounds have already been clipped using CPU sampling coordinates
+        let uv = clamp(local, vec2<f32>(-1.0), vec2<f32>(1.0));
+        let pattern = stamp.shape.x;
+        let radius_squared = fma(uv.y, uv.y, uv.x * uv.x);
+        if circular_shape(pattern) && radius_squared > 1.0 {
+            continue;
+        }
+        let variation = bitcast<f32>(stamp.shape.y);
+        let coverage = shape_coverage(pattern, uv.x, uv.y, radius_squared, variation, bitcast<f32>(stamp.shape.z));
+        var value = coverage * stamp.u_tint.w;
+        if pattern == 17u || pattern == 18u {
+            value = fma(coverage, stamp.u_tint.w, variation);
+        }
         if stamp.v_add.w != 0.0 {
             result += value;
         } else {
