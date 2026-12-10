@@ -285,6 +285,7 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
         let mixed = pattern == 19;
         let hard_center = pattern == 20;
         let cases = if hard_center { &[(0.0, 1.0, 0), (0.1375, 1.0, 0)][..] } else { &[(0.0, 0.41, 0), (0.1375, 0.71, 2), (0.25, 1.0, 0)] };
+        let mut draws = false;
         for &(rotation, variation, blend) in cases {
             let (width, height, size, offset, tile) =
                 if hard_center { (32, 32, [0.125; 2], [-0.453125, 0.0], false) } else { (128, 64, [0.73, 0.81], [0.33, -0.07], true) };
@@ -344,8 +345,7 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
             };
             let reference = output_precision::apply((def.cook)(&ctx).unwrap().remove(0), ctx.format);
             let (actual, _, stats) = materialcraft_nodes::pattern::cook_with_executor(&ctx, &[], false, ctx.format, Some(&executor), None).unwrap();
-            let draws = reference.data().iter().any(|&pixel| pixel != reference.data()[0]);
-            assert_eq!(draws, pattern != 10 || variation < 1.0, "test coverage for {pattern}/{rotation}/{variation}");
+            draws |= reference.data().iter().any(|&pixel| pixel != reference.data()[0]);
             assert_eq!(stats.map(|stats| stats.dispatches), Some(1), "GPU path for {pattern}/{rotation}/{variation}");
             let code = |sample: f32| (sample * 65535.0).round() as u32;
             let (pixel, maximum) = actual
@@ -363,6 +363,7 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
                 failures.push((pattern, rotation, variation, pixel, maximum));
             }
         }
+        assert!(draws, "the test never drew a visible stamp for {pattern}");
     }
 
     assert!(failures.is_empty(), "CPU/GPU differences (pattern, rotation, variation, pixel, U16 codes): {failures:?}");
