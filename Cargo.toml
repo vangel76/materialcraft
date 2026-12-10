@@ -65,7 +65,6 @@ materialcraft-ui-egui = { path = "crates/ui-egui" }
 
 # Native normalized blur compute uses the existing wgpu stack and suite device recovery
 craft-gpu-device = { git = "https://github.com/storytold/craft-libs", rev = "2e3e68933eba59964fb75a6dd886c7d7df71ff2e", default-features = false }
-craft-gpu-wgpu = { git = "https://github.com/storytold/craft-libs", rev = "2e3e68933eba59964fb75a6dd886c7d7df71ff2e", default-features = false, features = ["gray-filters", "native-vulkan"] }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan"] }
 bytemuck = "1"
 

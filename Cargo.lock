@@ -1257,20 +1257,6 @@ dependencies = [
  "craft-gpu",
  "log",
  "pollster 0.4.0",
- "serde",
- "wgpu",
-]
-
-[[package]]
-name = "craft-gpu-wgpu"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=2e3e68933eba59964fb75a6dd886c7d7df71ff2e#2e3e68933eba59964fb75a6dd886c7d7df71ff2e"
-dependencies = [
- "bytemuck",
- "craft-gpu",
- "craft-gpu-device",
- "craft-texture",
- "pollster 0.4.0",
  "wgpu",
 ]
 
@@ -4230,7 +4216,6 @@ version = "0.5.0"
 dependencies = [
  "bytemuck",
  "craft-gpu-device",
- "craft-gpu-wgpu",
  "craft-texture",
  "log",
  "materialcraft-core",

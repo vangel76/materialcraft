@@ -18,11 +18,9 @@ materialcraft-nodes.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-gpu-device.workspace = true
-craft-gpu-wgpu.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 log.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-craft-gpu-wgpu = { workspace = true, features = ["native-dx12"] }
 wgpu = { workspace = true, features = ["dx12"] }
