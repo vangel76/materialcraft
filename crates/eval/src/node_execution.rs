@@ -546,16 +546,29 @@ pub(crate) async fn cook_node<'a>(
         None
     };
     let image_sources = if value.is_some() { &[][..] } else { &sources };
+    let pattern_background = match incoming.first() {
+        Some(Some((NodeOutput::Device(image), _)))
+            if node.def == "fx_map"
+                && image.kind == Kind::Gray
+                && image.size == [w, h]
+                && matches!(base.format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit) =>
+        {
+            Some(Arc::clone(image))
+        }
+        _ => None,
+    };
+    let deferred = |index| index == 0 && pattern_background.is_some();
     let mut inputs: Vec<_> = image_sources
         .iter()
         .copied()
-        .map(|image| match image {
+        .enumerate()
+        .map(|(index, image)| match image {
             Some(MaterialInput::Host(image)) => Some(image.clone()),
-            Some(MaterialInput::Device(image)) if !node.disabled => materialize(image, options).cloned(),
+            Some(MaterialInput::Device(image)) if !node.disabled && !deferred(index) => materialize(image, options).cloned(),
             _ => None,
         })
         .collect();
-    if !node.disabled && image_sources.iter().zip(&inputs).any(|(source, host)| source.is_some() && host.is_none()) {
+    if !node.disabled && image_sources.iter().zip(&inputs).enumerate().any(|(index, (source, host))| !deferred(index) && source.is_some() && host.is_none()) {
         return fail("material input could not be read".into(), key);
     }
     let mut output_bases: Option<Arc<[_]>> = None;
@@ -673,10 +686,21 @@ pub(crate) async fn cook_node<'a>(
         } else if matches!(node.def.as_str(), "fx_map" | "pixel_processor") {
             let pattern = node.def == "fx_map";
             let drawing = if pattern {
-                materialcraft_nodes::pattern::cook_with_executor(&context, &base_level_only, bound_image, base.format, options.blur_executor, options.cancel)
+                materialcraft_nodes::pattern::cook_with_executor(
+                    &context,
+                    &base_level_only,
+                    bound_image,
+                    base.format,
+                    pattern_background.as_deref(),
+                    options.blur_executor,
+                    options.cancel,
+                )
             } else {
                 materialcraft_nodes::function::pixel_processor_with_executor(&context, options.blur_executor, options.cancel)
             };
+            if let Some(background) = &pattern_background {
+                record_readback(background.take_download_bytes(), options);
+            }
             drawing.map(|(image, reads_input, execution)| {
                 if let Some(execution) = execution {
                     if let Some(work) = options.device_work {
@@ -713,7 +737,16 @@ pub(crate) async fn cook_node<'a>(
                                 vars: &bindings,
                             };
                             let result = if pattern {
-                                materialcraft_nodes::pattern::cook_with_image_dependencies(&context, &base_level_only, bound_image)
+                                materialcraft_nodes::pattern::cook_with_executor(
+                                    &context,
+                                    &base_level_only,
+                                    bound_image,
+                                    base.format,
+                                    pattern_background.as_deref(),
+                                    None,
+                                    None,
+                                )
+                                .and_then(|(image, bound, _)| Ok((image.into_host().ok_or("pattern rasterizer returned no host image")?, bound)))
                             } else {
                                 materialcraft_nodes::function::pixel_processor_with_dependencies(&context)
                             };

@@ -364,7 +364,7 @@ fn oversized_dispatch_declines_before_allocation_and_the_device_accepts_the_next
 #[ignore = "requires an admitted compute adapter"]
 fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
     use materialcraft_core::{PatternGraph, PatternNodeKind, Value};
-    use materialcraft_nodes::atomic::ComputedImage;
+    use materialcraft_nodes::atomic::{ComputedImage, MaterialImage};
 
     let executor = NativeFilters::new(true, None);
     let def = find("fx_map").unwrap();
@@ -433,12 +433,41 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
                 resource: &|_| None,
             };
             let reference = output_precision::apply((def.cook)(&ctx).unwrap().remove(0), ctx.format);
-            let (actual, _, stats) = materialcraft_nodes::pattern::cook_with_executor(&ctx, &[], false, ctx.format, Some(&executor), None).unwrap();
+            let (actual, _, stats) = materialcraft_nodes::pattern::cook_with_executor(&ctx, &[], false, ctx.format, None, Some(&executor), None).unwrap();
             draws |= reference.data().iter().any(|&pixel| pixel != reference.data()[0]);
             let stats = stats.expect("an eligible procedural pattern must dispatch on the GPU");
             assert_eq!((stats.dispatches, stats.readback_bytes), (1, 0), "GPU path for {pattern}/{rotation}/{variation}");
             let ComputedImage::Device(plane) = actual else { panic!("pattern output must remain on the device") };
+            let expected_bins = if pattern == 2 && rotation == 0.0 {
+                let background = MaterialImage::new([width, height], Kind::Gray, Arc::clone(&plane), || None);
+                let without_host_background = CookContext { inputs: &[None], input_formats: &[ctx.format], ..ctx };
+                let (second, _, stats) = materialcraft_nodes::pattern::cook_with_executor(
+                    &without_host_background,
+                    &[],
+                    false,
+                    ctx.format,
+                    Some(&background),
+                    Some(&executor),
+                    None,
+                )
+                .unwrap();
+                assert!(matches!(second, ComputedImage::Device(_)));
+                assert!(background.ready_host().is_none());
+                let stats = stats.unwrap();
+                assert_eq!(stats.reused_input_bytes, u64::from(width) * u64::from(height) * 4);
+                assert_eq!(stats.readback_bytes, 0);
+                Some(plane.histogram().expect("Levels can read bin counts from the device"))
+            } else {
+                None
+            };
             let actual = plane.download().unwrap();
+            if let Some(histogram) = expected_bins {
+                let mut bins = [0; 256];
+                for &sample in actual.data() {
+                    bins[(sample * 255.0).round() as usize] += 1;
+                }
+                assert_eq!(histogram, [bins]);
+            }
             let code = |sample: f32| (sample * 65535.0).round() as u32;
             let (pixel, maximum) = actual
                 .data()

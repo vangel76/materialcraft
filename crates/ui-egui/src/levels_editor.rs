@@ -5,6 +5,7 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::display::{Shade, Text};
 use egui::Ui;
 use materialcraft_engine::core::{Node, NodeId, Value};
+use materialcraft_engine::eval::NodeOutput;
 use materialcraft_engine::image::{Image, Kind};
 use serde_json::json;
 use std::sync::Arc;
@@ -62,18 +63,26 @@ fn mid_of(gamma: f64) -> f32 {
 }
 
 /// The histogram of what feeds the node's input, computed once per cooked result.
-fn input_histogram(app: &mut MaterialCraftApp, node: NodeId) -> Option<Arc<HistogramData>> {
+fn input_histogram(app: &mut MaterialCraftApp, ui: &Ui, node: NodeId) -> Option<Arc<HistogramData>> {
     let graph = app.session.graph().ok()?;
     let connection = graph.input_of(node, "input")?;
     let port = app.session.output_ports(connection.from).iter().position(|port| *port == connection.from_port)?;
     let result = app.session.cooked.nodes.get(&connection.from)?;
-    let image = result.outputs.get(port)?.ready_image()?;
+    let output = result.outputs.get(port)?;
     let key = (result.key, port);
     if let Some(data) = app.levels_histograms.get(&key) {
         return Some(data.clone());
     }
-    let bins = histogram(image);
-    let data = Arc::new(match bins.as_slice() {
+    let host_bins;
+    let bins = if let NodeOutput::Device(image) = output {
+        let ctx = ui.ctx().clone();
+        image.request_histogram(move || ctx.request_repaint());
+        image.ready_histogram()?
+    } else {
+        host_bins = histogram(output.ready_image()?);
+        &host_bins
+    };
+    let data = Arc::new(match bins {
         [gray] => HistogramData::tone(&gray[..], ChannelColor::Neutral),
         [red, green, blue, ..] => HistogramData::rgb([&red[..], &green[..], &blue[..]]),
         // `histogram` gives one channel or three; anything else has nothing to plot.
@@ -116,7 +125,7 @@ fn moves(events: &EditEvents<Levels>, part: LevelsPart, current: f32) -> bool {
 pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui, n: &Node) {
     let current = values(n);
     let levels = Levels::new(f64::from(current[0]), gamma_of(current[1]), f64::from(current[2]), f64::from(current[3]), f64::from(current[4]));
-    let data = input_histogram(app, n.id);
+    let data = input_histogram(app, ui, n.id);
     let mut editor = LevelsEditor::new(tr("Levels"), Bind::given(levels))
         .range(0.0..=1.0)
         .step(0.001)
@@ -135,7 +144,7 @@ pub fn show(app: &mut MaterialCraftApp, ui: &mut Ui, n: &Node) {
         editor = editor.histogram(data);
     }
     let events = editor.show(ui).edit.events;
-    if data.is_none() {
+    if data.is_none() && app.session.graph().ok().and_then(|graph| graph.input_of(n.id, "input")).is_none() {
         let _ = Text::new(tr("Connect an input to see its histogram")).shade(Shade::Muted).show(ui);
     }
     // A gesture's start closes the previous undo step whichever part it moves.

@@ -19,6 +19,9 @@ pub trait MaterialPlane: Any + Send + Sync {
     fn thumbnail(&self, _side: u32) -> Option<Vec<u8>> {
         None
     }
+    fn histogram(&self) -> Option<Vec<[u32; 256]>> {
+        None
+    }
     /// Read only the addressed texels and report the size of the device transfer.
     fn read_texels(&self, _texels: &[[u32; 2]], _pixels: &mut [[f32; 4]], _cancel: Option<&AtomicBool>) -> Option<u64> {
         None
@@ -51,6 +54,8 @@ pub struct MaterialImage {
     host: OnceLock<Option<Image>>,
     download_unreported: AtomicBool,
     host_requested: AtomicBool,
+    histogram: OnceLock<Option<Vec<[u32; 256]>>>,
+    histogram_requested: AtomicBool,
     fallback: Mutex<Option<HostFallback>>,
 }
 
@@ -63,6 +68,8 @@ impl MaterialImage {
             host: OnceLock::new(),
             download_unreported: AtomicBool::new(false),
             host_requested: AtomicBool::new(false),
+            histogram: OnceLock::new(),
+            histogram_requested: AtomicBool::new(false),
             fallback: Mutex::new(Some(Box::new(fallback))),
         }
     }
@@ -120,6 +127,32 @@ impl MaterialImage {
             let _ = &self.host_requested;
             drop(wake);
         }
+    }
+
+    pub fn request_histogram(self: &Arc<Self>, wake: impl FnOnce() + Send + 'static) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.histogram.get().is_none() && !self.histogram_requested.swap(true, Ordering::AcqRel) {
+            let image = Arc::clone(self);
+            if std::thread::Builder::new()
+                .name("material-histogram".into())
+                .spawn(move || {
+                    image.histogram.get_or_init(|| image.plane.histogram());
+                    wake();
+                })
+                .is_err()
+            {
+                self.histogram_requested.store(false, Ordering::Release);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = &self.histogram_requested;
+            drop(wake);
+        }
+    }
+
+    pub fn ready_histogram(&self) -> Option<&[[u32; 256]]> {
+        self.histogram.get()?.as_deref()
     }
 
     pub fn host_pending(&self) -> bool {

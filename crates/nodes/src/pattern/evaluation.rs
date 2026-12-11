@@ -9,7 +9,7 @@ use crate::function::{EvaluationContext, EvaluationState, Program, compile_with_
 use crate::random::FunctionRandom;
 use crate::{
     CookContext, CookResult,
-    atomic::{BlurExecution, BlurExecutor, ComputedImage},
+    atomic::{BlurExecution, BlurExecutor, ComputedImage, MaterialImage},
 };
 use materialcraft_core::OutputFormat;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -317,7 +317,7 @@ pub fn cook_with_bound_properties(context: &CookContext, base_level_only: &[bool
 
 /// Cook the image and report live drawing inputs for a downstream pattern.
 pub fn cook_with_image_dependencies(context: &CookContext, base_level_only: &[bool], bound_property: bool) -> Result<(craft_texture::Image, bool), String> {
-    let (image, bound, _) = cook_with_executor(context, base_level_only, bound_property, OutputFormat::Inherit, None, None)?;
+    let (image, bound, _) = cook_with_executor(context, base_level_only, bound_property, OutputFormat::Inherit, None, None, None)?;
     Ok((image.into_host().ok_or("pattern rasterizer returned no host image")?, bound))
 }
 
@@ -326,14 +326,15 @@ pub fn cook_with_executor(
     base_level_only: &[bool],
     bound_property: bool,
     format: OutputFormat,
+    background: Option<&MaterialImage>,
     executor: Option<&dyn BlurExecutor>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(ComputedImage, bool, Option<BlurExecution>), String> {
-    evaluate(context, base_level_only, MAX_VISITS, bound_property, format, executor, cancel)
+    evaluate(context, base_level_only, MAX_VISITS, bound_property, format, background, executor, cancel)
 }
 
 pub(super) fn cook_with_visit_limit(context: &CookContext, base_level_only: &[bool], visit_limit: usize, bound_property: bool) -> CookResult {
-    let (image, _, _) = evaluate(context, base_level_only, visit_limit, bound_property, OutputFormat::Inherit, None, None)?;
+    let (image, _, _) = evaluate(context, base_level_only, visit_limit, bound_property, OutputFormat::Inherit, None, None, None)?;
     Ok(vec![image.into_host().ok_or("pattern rasterizer returned no host image")?])
 }
 
@@ -343,6 +344,7 @@ fn evaluate(
     visit_limit: usize,
     bound_property: bool,
     format: OutputFormat,
+    background: Option<&MaterialImage>,
     executor: Option<&dyn BlurExecutor>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(ComputedImage, bool, Option<BlurExecution>), String> {
@@ -927,7 +929,8 @@ fn evaluate(
             quadrant_fork = None;
             raster_work.streaming = true;
             let group = [super::pattern_stamp::DrawRun::whole(&stamps)];
-            let image = raster::render(context, &group, &opacities, nonfinite_gray_opacity, base_level_only, runtime_image_selector, &mut raster_work)?;
+            let image =
+                raster::render(context, background, &group, &opacities, nonfinite_gray_opacity, base_level_only, runtime_image_selector, &mut raster_work)?;
             raster_work.background = Some(image);
             cached_stream_allowance -= cached_credit;
             remaining = remaining.saturating_add(accounted_stamps + cached_credit);
@@ -991,13 +994,13 @@ fn evaluate(
     if !raster_work.streaming
         && !nonfinite_gray_opacity
         && let Some(executor) = executor
-        && let Some((image, execution)) = raster::render_gpu(context, groups, &opacities, format, executor, cancel)
+        && let Some((image, execution)) = raster::render_gpu(context, background, groups, &opacities, format, executor, cancel)
     {
         return Ok((ComputedImage::Device(image), variables.bound_draw, Some(execution)));
     }
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err("cook cancelled".into());
     }
-    let image = raster::render(context, groups, &opacities, nonfinite_gray_opacity, base_level_only, runtime_image_selector, &mut raster_work)?;
+    let image = raster::render(context, background, groups, &opacities, nonfinite_gray_opacity, base_level_only, runtime_image_selector, &mut raster_work)?;
     Ok((ComputedImage::Host(image), variables.bound_draw, None))
 }

@@ -1,7 +1,7 @@
 use std::sync::atomic::AtomicBool;
 
 use super::{coordinates::PixelPlanes, pattern_stamp::PatternStamp, shape};
-use craft_texture::Image;
+use crate::atomic::MaterialInput;
 use materialcraft_core::OutputFormat;
 
 pub const TILE_SIDE: u32 = 8;
@@ -10,7 +10,7 @@ pub const TILE_SIDE: u32 = 8;
 pub struct GpuRaster<'a> {
     pub size: [u32; 2],
     pub background: f32,
-    pub source: Option<&'a Image>,
+    pub source: Option<MaterialInput<'a>>,
     pub resize_format: OutputFormat,
     pub tiling: [bool; 2],
     pub stamps: Vec<[u32; 16]>,

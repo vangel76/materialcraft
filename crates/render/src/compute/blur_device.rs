@@ -57,6 +57,7 @@ pub(super) struct BlurDevice {
     pub(super) pixel_pipeline: Option<(String, wgpu::ComputePipeline)>,
     pub(super) material_device: Option<super::material_device::MaterialDevice>,
     pub(super) material_thumbnail: std::sync::Arc<std::sync::OnceLock<wgpu::ComputePipeline>>,
+    pub(super) material_histogram: std::sync::Arc<std::sync::OnceLock<wgpu::ComputePipeline>>,
     last: Option<(ImageBacking, wgpu::Buffer)>,
     warp_inputs: Vec<(ImageBacking, wgpu::Buffer)>,
 }
@@ -133,6 +134,7 @@ impl BlurDevice {
             pixel_pipeline: None,
             material_device: None,
             material_thumbnail: Default::default(),
+            material_histogram: Default::default(),
             last: None,
             warp_inputs: Vec::new(),
         })

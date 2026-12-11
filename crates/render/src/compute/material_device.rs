@@ -34,6 +34,7 @@ pub(super) struct BufferPlane {
     size: [u32; 2],
     kind: Kind,
     thumbnail: Arc<OnceLock<wgpu::ComputePipeline>>,
+    histogram: Arc<OnceLock<wgpu::ComputePipeline>>,
 }
 
 /// The storage plane for a viewport using the very same wgpu device.
@@ -128,6 +129,50 @@ impl MaterialPlane for BufferPlane {
         })
     }
 
+    fn histogram(&self) -> Option<Vec<[u32; 256]>> {
+        if self.health.fault().is_some() {
+            return None;
+        }
+        let device = &self.device;
+        let pipeline = self.histogram.get_or_init(|| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Levels histogram"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("material_histogram.wgsl").into()),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Levels histogram"),
+                layout: None,
+                module: &module,
+                entry_point: Some("histogram"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        let size = self.size.map(|side| side.min(256));
+        let channels = if self.kind == Kind::Gray { 1_u32 } else { 3 };
+        let settings = [[self.size[0], self.size[1], size[0], size[1]], [channels, 0, 0, 0]];
+        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Levels histogram settings"),
+            contents: bytemuck::bytes_of(&settings),
+            usage: Usage::UNIFORM,
+        });
+        let output = buffer(device, "Levels histogram bins", u64::from(channels) * 1024, Usage::STORAGE | Usage::COPY_SRC);
+        let buffers = [&params, &self.buffer, &output];
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Levels histogram buffers"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &std::array::from_fn::<_, 3, _>(|index| wgpu::BindGroupEntry { binding: index as u32, resource: buffers[index].as_entire_binding() }),
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut compute = encoder.begin_compute_pass(&Default::default());
+            compute.set_pipeline(pipeline);
+            compute.set_bind_group(0, &bindings, &[]);
+            compute.dispatch_workgroups(size[0].div_ceil(WORKGROUP_SIDE), size[1].div_ceil(WORKGROUP_SIDE), 1);
+        }
+        self.read(encoder, &output, |bytes| Some(bytemuck::try_cast_slice::<_, [u32; 256]>(bytes).ok()?.to_vec()))
+    }
+
     fn thumbnail(&self, side: u32) -> Option<Vec<u8>> {
         let dimension = side.div_ceil(WORKGROUP_SIDE);
         let bytes = u64::from(side) * u64::from(side) * 4;
@@ -189,6 +234,7 @@ impl BufferPlane {
             queue: self.queue.clone(),
             health: self.health.clone(),
             thumbnail: Arc::clone(&self.thumbnail),
+            histogram: Arc::clone(&self.histogram),
         };
         match kind {
             Some(_) => Arc::new(plane),
@@ -315,6 +361,7 @@ impl BlurDevice {
             queue: self.opened.queue.clone(),
             health: self.opened.health.clone(),
             thumbnail: Arc::clone(&self.material_thumbnail),
+            histogram: Arc::clone(&self.material_histogram),
         })
     }
 

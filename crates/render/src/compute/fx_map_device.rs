@@ -2,12 +2,12 @@ use std::{sync::Arc, time::Instant};
 
 use craft_texture::Kind;
 use materialcraft_nodes::{
-    atomic::{BlurExecution, MaterialPlane},
+    atomic::{BlurExecution, MaterialInput, MaterialPlane},
     pattern::{GpuRaster, TILE_SIDE},
 };
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
-use super::blur_device::BlurDevice;
+use super::{blur_device::BlurDevice, material_device::resident_plane};
 
 impl BlurDevice {
     pub(super) fn fx_map(&mut self, batch: &GpuRaster<'_>, maximum: u32, cancelled: &dyn Fn() -> bool) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
@@ -18,7 +18,8 @@ impl BlurDevice {
         let plane_bytes = u64::from(width) * u64::from(height) * size_of::<f32>() as u64;
         let limits = device.limits();
         let binding_limit = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size);
-        let source_bytes = batch.source.map_or(0, |source| size_of_val(source.data()) as u64);
+        let [source_width, source_height] = batch.source.map_or([0; 2], MaterialInput::size);
+        let source_bytes = u64::from(source_width) * u64::from(source_height) * size_of::<f32>() as u64;
         let stamps = bytemuck::cast_slice(&batch.stamps);
         let bins = bytemuck::cast_slice(&batch.tiles);
         if [plane_bytes, stamps.len() as u64, bins.len() as u64, source_bytes].into_iter().any(|bytes| bytes > binding_limit)
@@ -28,7 +29,11 @@ impl BlurDevice {
         {
             return None;
         }
-        let resident = batch.source.and_then(|source| self.resident(source)).cloned();
+        let resident = match batch.source {
+            Some(MaterialInput::Device(plane)) => Some(resident_plane(plane, device)?.clone()),
+            Some(MaterialInput::Host(image)) => self.resident(image).cloned(),
+            None => None,
+        };
         let pipeline = self.fx_map_pipeline.get_or_insert_with(|| {
             let code = concat!(
                 include_str!("fx_map.wgsl"),
@@ -51,10 +56,9 @@ impl BlurDevice {
             return None;
         }
         let populate = |label, contents, usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage });
-        let (src_width, src_height) = batch.source.map_or((0, 0), |source| (source.width(), source.height()));
         let tiling = u32::from(batch.tiling[0]) | (u32::from(batch.tiling[1]) << 1);
         let resize_maximum = super::maximum_level(batch.resize_format)?;
-        let settings = [width, height, maximum, batch.background.to_bits(), src_width, src_height, tiling, resize_maximum];
+        let settings = [width, height, maximum, batch.background.to_bits(), source_width, source_height, tiling, resize_maximum];
         let settings = populate("FX-Map settings", bytemuck::bytes_of(&settings), Usage::UNIFORM);
         let stamp_buffer = populate("FX-Map stamps", stamps, Usage::STORAGE);
         let tile_buffer = populate("FX-Map tiles", bins, Usage::STORAGE);
@@ -64,8 +68,10 @@ impl BlurDevice {
             usage: Usage::STORAGE | Usage::COPY_SRC,
             mapped_at_creation: false,
         });
-        let upload =
-            batch.source.filter(|_| resident.is_none()).map(|source| populate("FX-Map background", bytemuck::cast_slice(source.data()), Usage::STORAGE));
+        let upload = match batch.source {
+            Some(MaterialInput::Host(image)) if resident.is_none() => Some(super::upload_plane(device, "FX-Map background", image)?),
+            _ => None,
+        };
         let source = resident.as_ref().or(upload.as_ref()).unwrap_or(&self.normalized);
         let buffers = [&settings, &stamp_buffer, &tile_buffer, &output, &self.normalized, source];
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -16,7 +16,7 @@ use crate::atomic::input_resize::{InputResize, resized_input};
 use crate::function::flush_subnormal;
 use crate::{
     CookContext,
-    atomic::{BlurExecution, BlurExecutor, MaterialPlane},
+    atomic::{BlurExecution, BlurExecutor, MaterialImage, MaterialInput, MaterialPlane},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -50,6 +50,7 @@ impl RasterWork {
 
 pub(super) fn render_gpu(
     context: &CookContext,
+    background: Option<&MaterialImage>,
     groups: &[DrawRun<'_>],
     opacities: &Result<Vec<f32>, String>,
     format: OutputFormat,
@@ -68,13 +69,14 @@ pub(super) fn render_gpu(
     if width.max(height) > 4096 || !width.is_power_of_two() || !height.is_power_of_two() {
         return None;
     }
-    let source = context.input(0);
+    let source = context.input(0).map(MaterialInput::Host).or_else(|| background.map(MaterialInput::Device));
     let resize_format = if let Some(source) = source {
-        let source_size = (source.width(), source.height());
+        let [source_width, source_height] = source.size();
+        let source_size = (source_width, source_height);
         let source_format = context.input_formats.first().copied().unwrap_or(OutputFormat::U16);
         // Fused input filtering uses the same normalized four taps as the CPU at a single resize level
-        if !source.is_gray()
-            || !source.integer_sampling()
+        if source.kind() != Kind::Gray
+            || matches!(source, MaterialInput::Host(image) if !image.integer_sampling())
             || !source_size.0.is_power_of_two()
             || !source_size.1.is_power_of_two()
             || !matches!(source_format, OutputFormat::Inherit | OutputFormat::U8 | OutputFormat::U16)
@@ -102,6 +104,7 @@ pub(super) fn render_gpu(
 
 pub(super) fn render(
     context: &CookContext,
+    background: Option<&MaterialImage>,
     groups: &[DrawRun<'_>],
     opacities: &Result<Vec<f32>, String>,
     nonfinite_gray_opacity: bool,
@@ -109,6 +112,19 @@ pub(super) fn render(
     runtime_image_selector: bool,
     work: &mut RasterWork,
 ) -> Result<Image, String> {
+    let mut inputs;
+    let host_context;
+    let context = if work.background.is_none()
+        && let Some(background) = background
+    {
+        inputs = context.inputs.to_vec();
+        let slot = inputs.first_mut().ok_or("pattern has no background port")?;
+        *slot = Some(background.host().ok_or("pattern background could not be read")?.clone());
+        host_context = CookContext { inputs: &inputs, ..*context };
+        &host_context
+    } else {
+        context
+    };
     draw(context, groups, opacities, nonfinite_gray_opacity, base_level_only, runtime_image_selector, work, None)?
         .ok_or_else(|| "pattern rasterizer returned no image".into())
 }
