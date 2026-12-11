@@ -161,7 +161,7 @@ fn graph_instances_preserve_a_matching_device_input_and_its_cache_key() {
     let mut previous = None;
 
     for value in [0.23, 0.75] {
-        package.graphs[0].node_mut(source).unwrap().params.insert("color".into(), Value::Float4([value; 4]));
+        package.graphs[0].node_mut(source).unwrap().params.insert("color".into(), Value::Color([value; 4]));
         let result = cook(&package, 0, &options, &cache);
         assert!(result.nodes[&instance].error.is_none(), "{:?}", result.nodes[&instance].error);
         let NodeOutput::Device(producer) = &result.nodes[&source].outputs[0] else { panic!("source was not on the device") };

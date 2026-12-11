@@ -108,7 +108,7 @@ pub(crate) async fn cook_instance<'a>(
         }
         let Some((output, source_base)) = input else { continue };
         if matches!(output, NodeOutput::Device(_)) {
-            source_options.device_inputs.insert(port.id.clone(), (output.clone(), key));
+            source_options.device_inputs.insert(port.id.clone(), ((*output).clone(), key));
             source_options.input_formats.insert(port.id.clone(), source_base.format);
             source_options.input_bases.insert(port.id.clone(), *source_base);
             continue;
