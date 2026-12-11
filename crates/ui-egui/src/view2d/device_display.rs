@@ -17,8 +17,8 @@ pub(crate) struct DeviceDisplay {
     device: wgpu::Device,
     renderer: Arc<RwLock<Renderer>>,
     images: ImageDisplay,
-    /// The registered texture and whether its sampler magnifies texels sharply
-    texture: Option<(egui::TextureId, bool)>,
+    /// The registered texture and its sampling: whether it magnifies texels sharply and repeats past its edges
+    texture: Option<(egui::TextureId, Sampling)>,
     /// A plane the device could not draw; the view shows it from the host instead
     declined: Option<Weak<dyn MaterialPlane>>,
 }
@@ -37,37 +37,47 @@ impl DeviceDisplay {
 
     /// The window's texture of `image` as `settings` show it, for a picture laid out over `laid_out` device pixels.
     /// The picture keeps a texel per device pixel at least, averaging larger blocks only while the view is zoomed
-    /// out. `None` declines the image for the host path from the next pass on.
+    /// out. A `wrap` texture repeats past its edges, so one quad tiles the whole view and the copies blend across
+    /// their seams. `None` declines the image for the host path from the next pass on.
     pub(super) fn picture(
         &mut self,
         image: &MaterialImage,
         settings: DisplaySettings,
         background: Option<&Image>,
         laid_out: [f32; 2],
+        wrap: bool,
     ) -> Option<egui::TextureId> {
-        let settings = DisplaySettings { factor: reduction(image.size, laid_out), ..settings };
+        let mut factor = reduction(image.size, laid_out);
+        // A repeating picture holds whole blocks, so it repeats exactly once per image
+        while wrap && factor > 1 && image.size.iter().any(|side| !side.is_multiple_of(factor)) {
+            factor /= 2;
+        }
+        let settings = DisplaySettings { factor, ..settings };
         let Some(drawn) = self.images.draw(image, settings, background) else {
             self.declined = Some(Arc::downgrade(&image.plane));
             return None;
         };
 
-        let sharp = sharp(drawn.factor, drawn.size, laid_out);
+        let sampling = Sampling { sharp: sharp(drawn.factor, drawn.size, laid_out), wrap };
+        let address = if wrap { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
         let sampler = wgpu::SamplerDescriptor {
             label: Some("2D view picture"),
-            mag_filter: if sharp { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear },
+            address_mode_u: address,
+            address_mode_v: address,
+            mag_filter: if sampling.sharp { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear },
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         };
         match self.texture {
-            Some((texture, held)) if !drawn.reallocated && held == sharp => Some(texture),
+            Some((texture, held)) if !drawn.reallocated && held == sampling => Some(texture),
             Some((texture, _)) => {
                 self.renderer.write().update_egui_texture_from_wgpu_texture_with_sampler_options(&self.device, drawn.view, sampler, texture);
-                self.texture = Some((texture, sharp));
+                self.texture = Some((texture, sampling));
                 Some(texture)
             }
             None => {
                 let texture = self.renderer.write().register_native_texture_with_sampler_options(&self.device, drawn.view, sampler);
-                self.texture = Some((texture, sharp));
+                self.texture = Some((texture, sampling));
                 Some(texture)
             }
         }
@@ -90,6 +100,15 @@ impl DeviceDisplay {
     pub(super) fn holds_picture(&self) -> bool {
         self.texture.is_some()
     }
+}
+
+/// How the window samples the picture
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sampling {
+    /// Texels are magnified with nearest sampling
+    sharp: bool,
+    /// The texture repeats past its edges
+    wrap: bool,
 }
 
 impl Drop for DeviceDisplay {
@@ -218,14 +237,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_resident_node_is_shown_from_the_device_without_reading_it_back() {
-        use crate::view2d::shown::Shown;
-        use crate::view2d::shown_image::ShownImage;
+    /// A headless app whose 2D view shows a node whose cooked output is `image`, with `window` drawing on the device
+    fn showing(image: &Arc<MaterialImage>, window: DeviceDisplay) -> crate::MaterialCraftApp {
         use materialcraft_engine::core::{Graph, Package};
         use materialcraft_engine::eval::NodeOutput;
 
-        let Some(([gray, _], _, window)) = resident() else { return };
         let mut graph = Graph::new("Resident");
         let source = graph.add_node("uniform", [0.0; 2]);
         let mut package = Package::new("Resident");
@@ -233,15 +249,109 @@ mod tests {
         let mut app = crate::MaterialCraftApp::headless(materialcraft_engine::Session::new(package), crate::UiState::default());
         app.session.view2d.node = Some(source);
         app.session.cook();
-        app.session.cooked.nodes.get_mut(&source).unwrap().outputs = Arc::new(vec![NodeOutput::Device(Arc::clone(&gray))]);
+        app.session.cooked.nodes.get_mut(&source).unwrap().outputs = Arc::new(vec![NodeOutput::Device(Arc::clone(image))]);
         app.view2d.gpu = Some(window);
+        app
+    }
+
+    #[test]
+    fn a_resident_node_is_shown_from_the_device_without_reading_it_back() {
+        use crate::view2d::shown::Shown;
+        use crate::view2d::shown_image::ShownImage;
+
+        let Some(([gray, _], _, window)) = resident() else { return };
+        let app = showing(&gray, window);
 
         Shown::request_host(&app, &egui::Context::default());
         let shown = Shown::current(&app).unwrap();
 
         assert!(matches!(&shown.image, ShownImage::Device(image) if Arc::ptr_eq(image, &gray)));
         assert_eq!(shown.size, gray.size);
-        assert!(gray.host_pending() && gray.take_download_bytes() == 0, "showing the node asked for its host pixels");
+        // A request of the test's own runs and answers only when the view made none: an earlier request keeps this
+        // one from starting, which drops its sender unsent
+        let (sender, answered) = std::sync::mpsc::channel();
+        gray.request_host(move || sender.send(()).unwrap());
+        assert!(answered.recv().is_ok(), "showing the node asked for its host pixels");
+    }
+
+    #[test]
+    fn copy_screenshot_and_save_read_a_device_picture_back_as_the_host_path_shows_it() {
+        use crate::view2d::shown::Shown;
+
+        let Some(([_, color], _, window)) = resident() else { return };
+        let mut app = showing(&color, window);
+        let shown = Shown::current(&app).unwrap();
+        let revision = crate::view2d::viewport::revision(&shown, &app.session.view2d);
+        assert!(crate::view2d::viewport::display_source(&mut app, &shown, revision).is_none(), "the device draws the image");
+        let expected = crate::view2d::display::display_pixels(&color.plane.download().unwrap(), &app.session.view2d);
+
+        let (width, height, copied, _) = crate::view2d::copy_snapshot(&app).unwrap().and_then(|snapshot| snapshot.into_image()).unwrap();
+        assert_eq!([width, height], color.size);
+        assert!(*copied == expected, "Copy reads the picture back as the host path draws it");
+        let (_, _, screenshot) = app.view2d.screenshot_pixels().unwrap();
+        assert!(*screenshot == expected, "a screenshot reads the picture back as the host path draws it");
+        let saved = shown.image.materialized().unwrap();
+        assert!(crate::view2d::display::display_pixels(&saved, &app.session.view2d) == expected, "Save writes the image the view shows");
+    }
+
+    #[test]
+    fn showing_a_host_image_frees_the_device_picture() {
+        use crate::view2d::shown::Shown;
+        use crate::view2d::shown_image::ShownImage;
+        use materialcraft_engine::core::NodeId;
+
+        let Some(([gray, _], _, mut window)) = resident() else { return };
+        let settings = DisplaySettings { channel: None, srgb: true, premultiplied: false, black_backdrop: false, factor: 1 };
+        window.picture(&gray, settings, None, [512.0, 512.0], false).unwrap();
+        let mut app = crate::MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        app.view2d.gpu = Some(window);
+
+        let host = Image::filled(2, 2, Kind::Color, [0.5; 4]);
+        let shown = Shown { node: NodeId(0), image: ShownImage::Host(host), size: [2; 2], key: 1, levels: None, bits: "32", refining_to: None, draft: false };
+        let revision = crate::view2d::viewport::revision(&shown, &app.session.view2d);
+        assert!(crate::view2d::viewport::display_source(&mut app, &shown, revision).is_some());
+
+        assert!(app.view2d.gpu.as_ref().is_some_and(|gpu| !gpu.holds_picture()), "the device picture outlived the image it showed");
+    }
+
+    #[test]
+    fn a_tiled_device_picture_fills_the_whole_view_past_the_copy_limit() {
+        use crate::state::ImageCamera;
+
+        let Some(([gray, _], _, window)) = resident() else { return };
+        let mut app = showing(&gray, window);
+        app.session.view2d.tiled = true;
+        // 512-pixel copies at the lowest zoom rung: far more than 31 of them across the view
+        app.ui.image_camera = ImageCamera { center: [256.0; 2], zoom: 0.02, fit: false };
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 640.0))
+            .with_context_setup(|ctx| {
+                crate::MaterialCraftApp::install_headless_runtime(ctx, None).expect("runtime");
+            })
+            .build_ui_state(|ui, app: &mut crate::MaterialCraftApp| crate::view2d::show(app, ui), app);
+        harness.run_steps(3);
+
+        let gpu = harness.state().view2d.gpu.as_ref().expect("the window's device display");
+        let (texture, sampling) = gpu.texture.expect("the device drew the picture");
+        assert!(sampling.wrap, "a tiled picture repeats past its edges");
+        fn meshes(shape: &egui::Shape, texture: egui::TextureId, found: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| meshes(shape, texture, found)),
+                egui::Shape::Mesh(mesh) if mesh.texture_id == texture => found.push(mesh.calc_bounds()),
+                _ => {}
+            }
+        }
+        let mut drawn = Vec::new();
+        let mut clip = egui::Rect::NOTHING;
+        for clipped in &harness.output().shapes {
+            let before = drawn.len();
+            meshes(&clipped.shape, texture, &mut drawn);
+            if drawn.len() > before {
+                clip = clip.union(clipped.clip_rect);
+            }
+        }
+        let covered = drawn.iter().fold(egui::Rect::NOTHING, |all, rect| all.union(*rect));
+        assert!(clip.is_positive() && covered.contains_rect(clip.shrink(0.5)), "the copies cover {covered:?} of the view {clip:?}");
     }
 
     #[test]
@@ -250,9 +360,9 @@ mod tests {
         let settings = DisplaySettings { channel: None, srgb: true, premultiplied: false, black_backdrop: false, factor: 1 };
         assert!(window.shows(&gray));
 
-        let first = window.picture(&gray, settings, None, [512.0, 512.0]).unwrap();
-        assert_eq!(window.picture(&gray, settings, None, [512.0, 512.0]), Some(first), "an unchanged picture is drawn once");
-        assert_eq!(window.picture(&color, settings, None, [128.0, 64.0]), Some(first), "another picture reuses the registration");
+        let first = window.picture(&gray, settings, None, [512.0, 512.0], false).unwrap();
+        assert_eq!(window.picture(&gray, settings, None, [512.0, 512.0], false), Some(first), "an unchanged picture is drawn once");
+        assert_eq!(window.picture(&color, settings, None, [128.0, 64.0], false), Some(first), "another picture reuses the registration");
 
         window.release();
         assert!(!window.holds_picture());

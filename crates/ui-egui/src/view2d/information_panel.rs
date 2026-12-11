@@ -16,13 +16,10 @@ use serde_json::{Value, json};
 use super::pixel_readout::PixelReadout;
 use super::shown::Shown;
 use super::shown_image::ShownImage;
+use super::texel_probe::{POINTER, SAMPLER};
 use super::texel_read::TexelRead;
 use crate::MaterialCraftApp;
 use crate::i18n::tr;
-
-/// The readout slots the panel keeps a last pixel for
-const POINTER: usize = 0;
-const SAMPLER: usize = 1;
 
 /// `weight` is the panel's share of the row it fills; the caller (views-w4) passes it and adds no container.
 pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weight: f32) {
@@ -62,7 +59,7 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weigh
 /// The readout of the displayed pixel `position` for the readout `slot`. While a device texel is on its way, the
 /// slot keeps showing its last pixel of the same image, which names its own position, so the panel does not flicker
 fn held_pixel(app: &mut MaterialCraftApp, ctx: &egui::Context, shown: &Shown, position: [u32; 2], slot: usize) -> Option<PixelReadout> {
-    let read = pixel(app, ctx, shown, position);
+    let read = pixel(app, ctx, shown, position, slot);
     let held = &mut app.view2d.readouts[slot];
     match read {
         Some(pixel) => {
@@ -73,16 +70,16 @@ fn held_pixel(app: &mut MaterialCraftApp, ctx: &egui::Context, shown: &Shown, po
     }
 }
 
-/// The readout of the displayed pixel `position`. A device image reads that one texel in the background, so `None`
-/// until it arrives; only a texel the device cannot read falls back to the host pixels
-fn pixel(app: &MaterialCraftApp, ctx: &egui::Context, shown: &Shown, position: [u32; 2]) -> Option<PixelReadout> {
+/// The readout of the displayed pixel `position` for the readout `slot`. A device image reads that one texel in the
+/// background, so `None` until it arrives; only a texel the device cannot read falls back to the host pixels
+fn pixel(app: &MaterialCraftApp, ctx: &egui::Context, shown: &Shown, position: [u32; 2], slot: usize) -> Option<PixelReadout> {
     let image = match &shown.image {
         ShownImage::Host(image) => return Some(PixelReadout::at(image, shown.size, position)),
         ShownImage::Device(image) => image,
     };
     let (position, texel) = PixelReadout::source_texel(image.size, shown.size, position);
     let wake = ctx.clone();
-    match app.view2d.probe.read(image, texel, move || wake.request_repaint()) {
+    match app.view2d.probe.read(image, texel, slot, move || wake.request_repaint()) {
         TexelRead::Ready(color) => Some(PixelReadout::of(position, shown.size, color, shown.image.is_gray())),
         TexelRead::Pending => None,
         TexelRead::Unavailable => shown.image.host_or_request(ctx).map(|host| PixelReadout::at(host, shown.size, position)),

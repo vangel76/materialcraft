@@ -111,15 +111,19 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
                 let tool: &mut dyn CanvasTool = if sampling { &mut sampler } else { &mut *hand };
                 hosted = Some(ToolHost::new().run(ui, &pass, tool));
             }
+            // The raster display draws a provided picture's tiles as at most 31 clamped copies per axis, so a tiled device
+            // picture paints itself: one quad over the whole view whose texture repeats, with the checkerboard under it
+            let wrapped = host_source.is_none() && settings.tiled;
             let display = match &host_source {
                 Some(source) => RasterDisplay::new(tr("Image"), source),
+                None if wrapped => device_tiled_display(&mut device, size, ppp, measuring, all_channels && settings.checkerboard),
                 None => device_display(&mut device, size, ppp, measuring),
             };
             let mut display = display.picture();
-            if all_channels && settings.checkerboard {
-                display = display.checkerboard(Checker::new().size(CHECKER_SIDE).colors(DataColor::new(CHECKER_LIGHT), DataColor::new(CHECKER_DARK)));
+            if all_channels && settings.checkerboard && !wrapped {
+                display = display.checkerboard(checker());
             }
-            if settings.tiled {
+            if settings.tiled && !wrapped {
                 display = display.extent(Extent::Tiled).uncapped(true);
             }
             if raster_size == size {
@@ -232,7 +236,7 @@ pub(super) fn revision(shown: &Shown, view: &View2d) -> Revision {
 
 /// Keep the cooked RGBA source at its native dimensions through provisional resizes. A device image keeps no host
 /// pixels: the window draws it on the device, and `None` says so
-fn display_source(app: &mut MaterialCraftApp, shown: &Shown, revision: Revision) -> Option<Arc<Vec<u8>>> {
+pub(super) fn display_source(app: &mut MaterialCraftApp, shown: &Shown, revision: Revision) -> Option<Arc<Vec<u8>>> {
     let state = &mut app.view2d;
     let source_size = shown.image.size();
     state.provisional_size = (source_size != shown.size).then_some(shown.size);
@@ -299,11 +303,78 @@ fn device_display<'a>(
     measuring: bool,
 ) -> RasterDisplay<'a> {
     let pixels = PixelSize::new(size[0], size[1]);
-    match device {
-        Some(device) if measuring => RasterDisplay::provided(tr("Image"), pixels, move |_| device.gpu.held()),
-        Some(device) => RasterDisplay::provided(tr("Image"), pixels, move |laid_out| device.texture(laid_out, pixels_per_point)),
-        None => RasterDisplay::provided(tr("Image"), pixels, |_| None),
+    let Some(device) = device else { return RasterDisplay::provided(tr("Image"), pixels, |_| None) };
+    if measuring {
+        RasterDisplay::provided(tr("Image"), pixels, move |_| device.gpu.held())
+    } else {
+        RasterDisplay::provided(tr("Image"), pixels, move |laid_out| device.texture(laid_out, pixels_per_point, false))
     }
+}
+
+/// The raster display of a tiled device picture: it paints one quad over the whole view, under the checkerboard when
+/// `checkerboard`, sampling a texture that repeats once per image, so the tiling has no copy limit and the copies blend
+/// across their seams as the host path's wrapping texture does. A measuring run keeps the held texture.
+#[cfg(not(target_arch = "wasm32"))]
+fn device_tiled_display<'a>(
+    device: &'a mut Option<super::device_picture::DevicePicture<'_>>,
+    size: [u32; 2],
+    pixels_per_point: f32,
+    measuring: bool,
+    checkerboard: bool,
+) -> RasterDisplay<'a> {
+    let paint = AppPaint::new(move |painter: &ContentPainterCx<'_>, view: CanvasView| {
+        let document = craft_behavior::kurbo::Rect::new(0.0, 0.0, f64::from(size[0]), f64::from(size[1]));
+        let image = view.quad(document);
+        let area = view.visible();
+        if !(area.width() > 0.0 && area.height() > 0.0 && area.x0.is_finite() && area.y0.is_finite() && area.x1.is_finite() && area.y1.is_finite()) {
+            return;
+        }
+        let covered = view.quad(area);
+        let mut shapes = Vec::with_capacity(2);
+        if checkerboard {
+            let style = painter.style_cx();
+            // A light cell sits at the image's top-left corner, as the raster display lays its checkerboard
+            shapes.push(checker().shape(painter.painter.ctx(), style.tokens, craft_ui::primitives::CheckerArea::Quad(covered), image[0]));
+        }
+        // The size one copy is laid out at, so the device keeps a texel per screen pixel of it
+        let laid_out = vec2(image[0].distance(image[1]), image[0].distance(image[3]));
+        let texture = match device {
+            Some(device) if measuring => device.gpu.held(),
+            Some(device) => device.texture(laid_out, pixels_per_point, true),
+            None => None,
+        };
+        if let Some(texture) = texture {
+            shapes.push(wrapped_quad(texture, covered, area, size));
+        }
+        painter.data_shapes(shapes);
+    });
+    RasterDisplay::painted(tr("Image"), PixelSize::new(size[0], size[1]), paint)
+}
+
+/// The browser shows every image from the host
+#[cfg(target_arch = "wasm32")]
+fn device_tiled_display<'a>(_: &'a mut Option<()>, size: [u32; 2], _: f32, _: bool, _: bool) -> RasterDisplay<'a> {
+    RasterDisplay::provided(tr("Image"), PixelSize::new(size[0], size[1]), |_| None)
+}
+
+/// One quad of `texture` over the document area `area`, on screen at `corners`, for a texture that repeats once per
+/// image of `size` pixels
+#[cfg(not(target_arch = "wasm32"))]
+fn wrapped_quad(texture: egui::TextureId, corners: [Pos2; 4], area: craft_behavior::kurbo::Rect, size: [u32; 2]) -> Shape {
+    let [width, height] = size.map(|side| f64::from(side.max(1)));
+    // Counted from the copy at the area's top left, so the coordinates stay small however far the view is panned
+    let (x, y) = ((area.x0 / width).floor(), (area.y0 / height).floor());
+    let [u0, v0, u1, v1] = [area.x0 / width - x, area.y0 / height - y, area.x1 / width - x, area.y1 / height - y].map(|uv| uv as f32);
+    let uv = [pos2(u0, v0), pos2(u1, v0), pos2(u1, v1), pos2(u0, v1)];
+    let mut mesh = egui::Mesh::with_texture(texture);
+    mesh.vertices.extend(corners.iter().zip(uv).map(|(&pos, uv)| egui::epaint::Vertex { pos, uv, color: Color32::WHITE }));
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    Shape::mesh(mesh)
+}
+
+/// The view's transparency checkerboard
+fn checker() -> Checker {
+    Checker::new().size(CHECKER_SIDE).colors(DataColor::new(CHECKER_LIGHT), DataColor::new(CHECKER_DARK))
 }
 
 /// The browser shows every image from the host

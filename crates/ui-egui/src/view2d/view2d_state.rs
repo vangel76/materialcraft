@@ -11,6 +11,9 @@ use super::histogram::Histogram;
 use super::pixel_readout::PixelReadout;
 use super::texel_probe::TexelProbe;
 
+/// Width, height and RGBA8 display pixels
+type DisplayPixels = (u32, u32, Arc<Vec<u8>>);
+
 /// What the 2D view keeps between frames
 pub struct View2dState {
     /// Longest side of the last painted 2D viewport, in physical screen pixels
@@ -71,6 +74,16 @@ impl View2dState {
         Some((host.width(), host.height(), Arc::new(super::display::display_pixels(host, view))))
     }
 
+    /// The display pixels at native size for an explicit copy: `Ok(None)` when the view shows nothing, an error when
+    /// the image the device draws cannot be read back
+    pub(crate) fn copied_pixels(&self) -> Result<Option<DisplayPixels>, &'static str> {
+        match self.native_pixels() {
+            Some(pixels) => Ok(Some(pixels)),
+            None if self.device_shown.is_some() => Err(crate::i18n::tr("The image could not be read from the GPU")),
+            None => Ok(None),
+        }
+    }
+
     /// The window draws `image` on its own device, so the view needs no host copy to show it
     pub(crate) fn device_shows(&self, image: &MaterialImage) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
@@ -110,5 +123,41 @@ impl Default for View2dState {
             uv_edges: None,
             hand: HandTool::new(NavigationOptions::default()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use materialcraft_engine::core::OutputFormat;
+    use materialcraft_engine::image::Kind;
+    use materialcraft_engine::nodes::atomic::MaterialPlane;
+
+    /// A device plane the device can no longer read back
+    struct LostPlane;
+
+    impl MaterialPlane for LostPlane {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn download(&self) -> Option<Image> {
+            None
+        }
+
+        fn bytes(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn copying_a_device_picture_that_cannot_be_read_back_is_an_error() {
+        let mut state = View2dState::default();
+        assert_eq!(state.copied_pixels(), Ok(None), "nothing shown, nothing to copy");
+
+        let image = MaterialImage::new([4, 4], Kind::Color, OutputFormat::U16, Arc::new(LostPlane), || None);
+        state.device_shown = Some((Arc::new(image), View2d::default()));
+
+        assert!(state.copied_pixels().is_err());
     }
 }

@@ -36,6 +36,11 @@ impl ShownImage {
         }
     }
 
+    /// A device image whose readback finished without pixels: the device cannot read it back
+    pub(super) fn unreadable(&self) -> bool {
+        matches!(self, ShownImage::Device(image) if !image.host_pending() && image.ready_host().is_none())
+    }
+
     /// The host pixels when they are already on the host; a device image asks for them and wakes the window
     pub(super) fn host_or_request(&self, ctx: &egui::Context) -> Option<&Image> {
         match self {

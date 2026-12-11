@@ -18,14 +18,21 @@ const ALL_CHANNELS: u32 = 4u;
 @group(0) @binding(2) var<storage, read> background: array<u32>;
 @group(0) @binding(3) var picture: texture_storage_2d<rgba8unorm, write>;
 
+// A NaN by its bits: WGSL lets a compiler assume no float is NaN, so `value != value` may fold to false
+fn is_nan(value: f32) -> bool {
+    return (bitcast<u32>(value) & 0x7fffffffu) > 0x7f800000u;
+}
+
 // The host quantizes NaN to zero and clamps everything else into the displayable range
 fn stored_byte(value: f32) -> u32 {
-    if value != value { return 0u; }
+    if is_nan(value) { return 0u; }
     return u32(clamp(value, 0.0, 1.0) * 255.0 + 0.5);
 }
 
+// The host encodes NaN as zero
 fn linear_to_srgb(value: f32) -> f32 {
-    if value != value || value <= 0.0031308 { return value * 12.92; }
+    if is_nan(value) { return 0.0; }
+    if value <= 0.0031308 { return value * 12.92; }
     return 1.055 * pow(value, 1.0 / 2.4) - 0.055;
 }
 

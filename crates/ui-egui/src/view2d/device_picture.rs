@@ -15,8 +15,9 @@ pub(super) struct DevicePicture<'a> {
 }
 
 impl DevicePicture<'_> {
-    /// The window's texture for a picture laid out over `laid_out` points at `pixels_per_point`
-    pub(super) fn texture(&mut self, laid_out: egui::Vec2, pixels_per_point: f32) -> Option<egui::TextureId> {
-        self.gpu.picture(&self.image, self.settings, self.background, [laid_out.x * pixels_per_point, laid_out.y * pixels_per_point])
+    /// The window's texture for a picture laid out over `laid_out` points at `pixels_per_point`; a `wrap` texture
+    /// repeats past its edges
+    pub(super) fn texture(&mut self, laid_out: egui::Vec2, pixels_per_point: f32, wrap: bool) -> Option<egui::TextureId> {
+        self.gpu.picture(&self.image, self.settings, self.background, [laid_out.x * pixels_per_point, laid_out.y * pixels_per_point], wrap)
     }
 }

@@ -255,4 +255,29 @@ mod tests {
         assert!(picture_factor([64, 64], 1000, 8192).is_some_and(|factor| factor <= MOST_BOX_FACTOR), "a far view does not average huge blocks");
         assert_eq!(picture_factor([0, 64], 1, 8192), None);
     }
+
+    #[test]
+    fn a_nan_gray_value_shows_black_as_on_the_host() {
+        let Ok(instance) = craft_gpu_device::native_instance() else { return };
+        let Ok(opened) = craft_gpu_device::open(&instance, None, &craft_gpu_device::Preference::Auto, &craft_gpu_device::Request::default()) else {
+            return;
+        };
+        if !opened.adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) {
+            return;
+        }
+        // Quiet, negative and signalling NaNs beside a white pixel, so a black picture alone does not pass
+        let values = [f32::NAN, f32::from_bits(0xffc0_0001), f32::from_bits(0x7f80_0001), 1.0];
+        let plane = crate::compute::material_device::gray_plane(&opened.device, &opened.queue, opened.health.clone(), [2, 2], &values);
+        let image = MaterialImage::new([2, 2], craft_texture::Kind::Gray, materialcraft_core::OutputFormat::F32, plane, || None);
+        let mut display = ImageDisplay::new(&opened.device, &opened.queue, opened.health.clone()).expect("a compute adapter writes storage textures");
+
+        for srgb in [true, false] {
+            let settings = DisplaySettings { channel: None, srgb, premultiplied: false, black_backdrop: false, factor: 1 };
+            display.draw(&image, settings, None).expect("the plane is resident on this device");
+            let (texels, _) = display.read_rgba8().expect("the picture reads back");
+            let (pixels, _) = texels.as_chunks::<4>();
+            assert_eq!(pixels[3], [255; 4], "srgb {srgb}: the white pixel");
+            assert!(pixels[..3].iter().all(|pixel| *pixel == [0, 0, 0, 255]), "srgb {srgb}: {pixels:?}");
+        }
+    }
 }

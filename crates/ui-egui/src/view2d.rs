@@ -120,7 +120,7 @@ pub(crate) fn copy_snapshot(app: &MaterialCraftApp) -> Result<Option<materialcra
         return Err(tr("The updated image has not been drawn yet"));
     }
     // A picture the device draws is read back only for this explicit copy
-    let Some((width, height, pixels)) = app.view2d.native_pixels() else { return Ok(None) };
+    let Some((width, height, pixels)) = app.view2d.copied_pixels()? else { return Ok(None) };
     Ok(Some(materialcraft_engine::DisplaySnapshot::image(width, height, pixels, app.view2d.shown_premultiplied)))
 }
 
@@ -217,7 +217,10 @@ fn panels(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, information: b
 pub(crate) fn save_image(app: &mut MaterialCraftApp) {
     let Some(shown) = Shown::current(app).filter(|image| image.refining_to.is_none()) else { return };
     // An image the device draws is read back only now, for the file
-    let Some(image) = shown.image.materialized() else { return };
+    let Some(image) = shown.image.materialized() else {
+        app.toast(tr("The image could not be read from the GPU"), true);
+        return;
+    };
     let name = shown_name(app, shown.node).unwrap_or_else(|| "image".into());
     let dialog =
         craft_host::PickRequest::save("export").file_name(format!("{name}.png")).filter("PNG", &["png"]).filter("OpenEXR", &["exr"]).filter("TGA", &["tga"]);
