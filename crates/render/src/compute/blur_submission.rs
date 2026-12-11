@@ -10,6 +10,7 @@ pub(super) struct BlurSubmission {
     pub dispatches: u32,
     pub input_upload_bytes: u64,
     pub reused_input_bytes: u64,
+    pub device_copy_bytes: u64,
     pub window_uploads: u32,
     pub index: wgpu::SubmissionIndex,
     pub readback: Option<wgpu::Buffer>,

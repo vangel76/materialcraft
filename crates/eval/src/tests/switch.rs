@@ -86,6 +86,7 @@ fn a_resident_result_reuses_unchanged_work_and_distinguishes_swapped_inputs() {
                     dispatches: 2,
                     input_upload_bytes: 0,
                     reused_input_bytes: 0,
+                    device_copy_bytes: 0,
                     readback_bytes: 0,
                     window_uploads: 0,
                     setup_ms: 0.0,

@@ -57,6 +57,7 @@ fn device_stats() -> BlurExecution {
         dispatches: 1,
         input_upload_bytes: 0,
         reused_input_bytes: 0,
+        device_copy_bytes: 0,
         readback_bytes: 0,
         window_uploads: 0,
         setup_ms: 0.0,

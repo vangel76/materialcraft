@@ -9,6 +9,7 @@ pub struct GpuWork {
     pub dispatches: u64,
     pub input_upload_bytes: u64,
     pub reused_input_bytes: u64,
+    pub device_copy_bytes: u64,
     pub readback_bytes: u64,
 }
 
@@ -49,6 +50,7 @@ impl GpuWork {
         self.dispatches = self.dispatches.saturating_add(u64::from(execution.dispatches));
         self.input_upload_bytes = self.input_upload_bytes.saturating_add(execution.input_upload_bytes);
         self.reused_input_bytes = self.reused_input_bytes.saturating_add(execution.reused_input_bytes);
+        self.device_copy_bytes = self.device_copy_bytes.saturating_add(execution.device_copy_bytes);
         self.readback_bytes = self.readback_bytes.saturating_add(execution.readback_bytes);
     }
 }
@@ -70,6 +72,7 @@ mod tests {
             dispatches: 1,
             input_upload_bytes: 0,
             reused_input_bytes: 0,
+            device_copy_bytes: 0,
             readback_bytes: 0,
             window_uploads: 0,
             setup_ms: 0.0,

@@ -575,6 +575,64 @@ fn oblique_directional_blur_keeps_its_normalized_result_on_device() {
 
 #[test]
 #[ignore = "requires an admitted compute adapter"]
+fn resident_blur_reads_its_shared_input_in_place_and_matches_the_cpu() {
+    use craft_gpu_device::{Preference, Request, open};
+    use materialcraft_core::Value;
+    use materialcraft_nodes::atomic::MaterialImage;
+
+    let definition = find("blur").unwrap();
+    let source = Image::gray(128, 64, |x, y| (((x ^ y) * 719 + y * 151) % 65536) as f32 / 65535.0).with_integer_sampling(true);
+    let parameters = resolve_params(definition, &BTreeMap::from([("intensity".into(), Value::Float(16.0))]));
+    let variables = BTreeMap::new();
+    let inputs = [Some(source.clone())];
+    let context = CookContext {
+        w: 128,
+        h: 64,
+        format: OutputFormat::U16,
+        seed: 0,
+        tile: true,
+        inputs: &inputs,
+        input_formats: &[OutputFormat::U16],
+        params: &parameters,
+        resource: &|_| None,
+        vars: &variables,
+    };
+    let expected = output_precision::apply((definition.cook)(&context).unwrap().remove(0), OutputFormat::U16);
+    let bytes = size_of_val(source.data()) as u64;
+    let oblique = find("directional_blur").unwrap();
+    let oblique_parameters = resolve_params(oblique, &BTreeMap::from([("angle".into(), Value::Float(0.214)), ("intensity".into(), Value::Float(42.0))]));
+    let oblique_context = CookContext { params: &oblique_parameters, ..context };
+    let oblique_expected = output_precision::apply((oblique.cook)(&oblique_context).unwrap().remove(0), OutputFormat::U16);
+
+    // A fifth storage slot reads level zero in place, and four slots keep the input and inter-axis copies
+    for (slots, copied) in [(wgpu::Limits::default().max_storage_buffers_per_shader_stage, 0), (4, 2 * bytes)] {
+        let limits = wgpu::Limits { max_storage_buffers_per_shader_stage: slots, ..Default::default() };
+        let request = Request { limits: Some(limits), ..Default::default() };
+        let opened = open(&super::blur_device::filter_instance().unwrap(), None, &Preference::Auto, &request).unwrap();
+        let device = BlurDevice::from_opened(opened, true).unwrap();
+        let shared = device.device_plane(upload_plane(&device.opened.device, "Shared blur input", &source).unwrap(), [128, 64], Kind::Gray);
+        let resident = MaterialImage::new([128, 64], Kind::Gray, OutputFormat::U16, shared, || None);
+        let executor = NativeFilters::new(true, None);
+        *executor.device.lock().unwrap() = FilterDeviceState::Ready(Box::new(device));
+        let material = [Some(MaterialInput::Device(&resident))];
+        let (pass, kind) = MaterialPass::prepare(definition.id, &context, &material).expect("a resident normalized blur must have a GPU pass");
+        let (plane, stats) =
+            executor.material_pass(&pass, &material, [128, 64], kind, OutputFormat::U16, None).expect("the GPU must publish a resident result");
+        assert_eq!(stats.device_copy_bytes, copied, "{slots} storage slots");
+        assert_eq!(plane.download().unwrap().data(), expected.data(), "{slots} storage slots");
+        assert_eq!(resident.plane.download().unwrap().data(), source.data(), "the shared input must stay unchanged");
+
+        // The sheared base is a plane of its own and needs no copy on either variant
+        let host = [Some(MaterialInput::Host(&source))];
+        let (pass, kind) = MaterialPass::prepare(oblique.id, &oblique_context, &host).expect("an oblique normalized blur must have a GPU pass");
+        let (plane, stats) = executor.material_pass(&pass, &host, [128, 64], kind, OutputFormat::U16, None).expect("the GPU must publish a resident result");
+        assert_eq!(stats.device_copy_bytes, 0, "{slots} storage slots");
+        assert_eq!(plane.download().unwrap().data(), oblique_expected.data(), "{slots} storage slots");
+    }
+}
+
+#[test]
+#[ignore = "requires an admitted compute adapter"]
 fn pixel_filters_keep_normalized_color_and_grayscale_on_device() {
     use materialcraft_core::Value;
 

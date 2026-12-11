@@ -209,6 +209,7 @@ fn cook(session: &mut Session, parameters: &J) -> Result<J> {
         "gpuTransfers": {
             "inputUploadBytes": cooked.gpu_work.input_upload_bytes,
             "reusedInputBytes": cooked.gpu_work.reused_input_bytes,
+            "deviceCopyBytes": cooked.gpu_work.device_copy_bytes,
             "readbackBytes": cooked.gpu_work.readback_bytes,
         },
         "nodes": cooked.nodes.iter().map(|(id, result)| {

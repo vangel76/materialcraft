@@ -6,6 +6,11 @@ use std::time::Instant;
 
 pub(super) const WORKGROUP_SIDE: u32 = 8;
 
+// Level zero of a blur pass, read in place from the source plane or from a copy in the pyramid
+const BOUND_BASE: &str =
+    "@group(0) @binding(5) var<storage, read> base_plane: array<f32>;\nfn base_value(element: u32) -> f32 { return base_plane[element]; }\n";
+const COPIED_BASE: &str = "fn base_value(element: u32) -> f32 { return pyramid[element]; }\n";
+
 pub(super) fn filter_instance() -> Option<wgpu::Instance> {
     // An explicit Windows backend selection must reach the cook worker as well as presentation.
     // Keep the suite's ordinary shared instance and adapter ranking for automatic selection.
@@ -49,6 +54,8 @@ pub(super) struct BlurDevice {
     layout: wgpu::BindGroupLayout,
     pub(super) name: String,
     pipeline: wgpu::ComputePipeline,
+    /// The pipeline reads level zero from a separate read-only binding instead of a pyramid copy.
+    bound_base: bool,
     pub(super) normalized: wgpu::Buffer,
     shear_pipeline: Option<wgpu::ComputePipeline>,
     pub(super) warp_pipeline: Option<wgpu::ComputePipeline>,
@@ -97,10 +104,14 @@ impl BlurDevice {
             return None;
         }
 
+        // Every storage binding of the entry point counts against the stage limit
+        // A device with four storage slots compiles the variant that copies level zero into the pyramid
+        let bound_base = limits.max_storage_buffers_per_shader_stage >= 5;
+        let base = if bound_base { BOUND_BASE } else { COPIED_BASE };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("MaterialCraft blur"),
             source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("blur.wgsl"), include_str!("normalized_address.wgsl"), include_str!("normalized.wgsl")).into(),
+                [include_str!("blur.wgsl"), base, include_str!("normalized_address.wgsl"), include_str!("normalized.wgsl")].concat().into(),
             ),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -124,6 +135,7 @@ impl BlurDevice {
             opened,
             name,
             pipeline,
+            bound_base,
             layout,
             windows: BlurWindows::default(),
             normalized,
@@ -180,6 +192,7 @@ impl BlurDevice {
             dispatches: job.dispatches,
             input_upload_bytes: job.input_upload_bytes,
             reused_input_bytes: job.reused_input_bytes,
+            device_copy_bytes: job.device_copy_bytes,
             readback_bytes: job.plane_bytes,
             window_uploads: job.window_uploads,
             setup_ms: 0.0,
@@ -257,8 +270,13 @@ impl BlurDevice {
         let device = &self.opened.device;
         let buffer = |label, size, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
         use wgpu::BufferUsages as Usage;
-        let pyramid = buffer("Blur pyramid", pyramid_bytes, Usage::STORAGE | Usage::COPY_DST);
-        let output = buffer("Blur output", bytes, Usage::STORAGE | Usage::COPY_SRC);
+        // A bound base leaves level zero where it is and allocates only the reduced levels
+        // Bindings start at offset zero, and the scratch binding is never empty
+        let bound = self.bound_base;
+        let level_zero = if bound { bytes } else { 0 };
+        let pyramid = buffer("Blur pyramid", (pyramid_bytes - level_zero).max(4).next_multiple_of(4), Usage::STORAGE | Usage::COPY_DST);
+        let plane = |label| buffer(label, bytes, Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST);
+        let mut output = plane("Blur output");
         let timestamps_fit = bytes + 2 * wgpu::QUERY_SIZE as u64 <= limits.max_buffer_size;
         let uv_slope = match source {
             BlurSource::Sheared { uv_slope, .. } => Some(uv_slope),
@@ -271,11 +289,26 @@ impl BlurDevice {
         let readback = download.then(|| buffer("Blur readback", bytes + timestamp_bytes, Usage::COPY_DST | Usage::MAP_READ));
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut input_upload_bytes = 0;
+        let mut device_copy_bytes = 0;
         let mut window_uploads = 0;
         let mut dispatches = 0;
-        match source {
-            BlurSource::Device(previous) | BlurSource::Resident(previous) => encoder.copy_buffer_to_buffer(previous, 0, &pyramid, 0, bytes),
+        // A device source is only read, since other consumers may share it
+        // A level zero plane this job fills itself is free for the next axis to write
+        let (mut base, mut base_owned) = match source {
+            BlurSource::Device(previous) | BlurSource::Resident(previous) => {
+                if previous.size() < bytes {
+                    return None;
+                }
+                if bound {
+                    (previous.clone(), false)
+                } else {
+                    encoder.copy_buffer_to_buffer(previous, 0, &pyramid, 0, bytes);
+                    device_copy_bytes += bytes;
+                    (pyramid.clone(), false)
+                }
+            }
             BlurSource::Sheared { buffer, uv_slope } => {
+                let base = if bound { plane("Directional blur sheared base") } else { pyramid.clone() };
                 Self::encode_shear(
                     &mut self.shear_pipeline,
                     device,
@@ -286,13 +319,15 @@ impl BlurDevice {
                     uv_slope,
                     maximum,
                     buffer,
-                    &pyramid,
+                    &base,
                     true,
                 )?;
                 dispatches += 1;
+                (base, bound)
             }
             BlurSource::Host(image) => {
-                let mut staging = self.opened.queue.write_buffer_with(&pyramid, 0, wgpu::BufferSize::new(bytes)?)?;
+                let base = if bound { plane("Blur input") } else { pyramid.clone() };
+                let mut staging = self.opened.queue.write_buffer_with(&base, 0, wgpu::BufferSize::new(bytes)?)?;
                 let mut offset = 0;
                 image.visit_float_samples(|samples| {
                     let bytes = bytemuck::cast_slice(samples);
@@ -300,16 +335,26 @@ impl BlurDevice {
                     staging.slice(offset..end).copy_from_slice(bytes);
                     offset = end;
                 });
+                drop(staging);
                 input_upload_bytes = bytes;
+                (base, bound)
             }
-        }
+        };
 
+        // A bound base alternates two planes, since one pass cannot read and write the same buffer
         for (index, axis) in passes.iter().enumerate() {
             if cancelled() {
                 return None;
             }
             if index != 0 {
-                encoder.copy_buffer_to_buffer(&output, 0, &pyramid, 0, bytes);
+                if bound {
+                    let next = if base_owned { base } else { plane("Blur output") };
+                    base = std::mem::replace(&mut output, next);
+                    base_owned = true;
+                } else {
+                    encoder.copy_buffer_to_buffer(&output, 0, &pyramid, 0, bytes);
+                    device_copy_bytes += bytes;
+                }
             }
             let length = if axis.horizontal { width } else { height };
             let (windows, uploaded) = self.windows.get(device, *axis, length, uv_slope)?;
@@ -327,17 +372,20 @@ impl BlurDevice {
                     maximum,
                     (0.5 / (0.5 + axis.reach)).to_bits(),
                     u32::from(uv_slope.is_some()),
-                    0,
+                    u32::try_from(level_zero / size_of::<f32>() as u64).ok()?,
                     0,
                     0,
                 ];
                 let uniform = super::initialized_buffer(device, "Blur pass", Usage::UNIFORM, bytemuck::cast_slice(&settings))?;
                 let buffers = [&uniform, &pyramid, &output, &windows, &self.normalized];
-                let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Blur pass"),
-                    layout: &self.layout,
-                    entries: &std::array::from_fn::<_, 5, _>(|i| wgpu::BindGroupEntry { binding: i as u32, resource: buffers[i].as_entire_binding() }),
-                });
+                let mut entries: Vec<_> =
+                    buffers.iter().enumerate().map(|(i, buffer)| wgpu::BindGroupEntry { binding: i as u32, resource: buffer.as_entire_binding() }).collect();
+                if bound {
+                    // A shared source can be larger than this plane, so bind only the plane
+                    let level_zero_plane = wgpu::BufferBinding { buffer: &base, offset: 0, size: wgpu::BufferSize::new(bytes) };
+                    entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Buffer(level_zero_plane) });
+                }
+                let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("Blur pass"), layout: &self.layout, entries: &entries });
                 let beginning = (index == 0 && level == 1).then_some(0);
                 let end = (index + 1 == passes.len() && level == 0).then_some(1);
                 let timestamp_writes = queries.as_ref().filter(|_| beginning.is_some() || end.is_some()).map(|query_set| wgpu::ComputePassTimestampWrites {
@@ -396,6 +444,7 @@ impl BlurDevice {
             dispatches,
             input_upload_bytes,
             reused_input_bytes: bytes - input_upload_bytes,
+            device_copy_bytes,
             window_uploads,
         })
     }

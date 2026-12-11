@@ -269,8 +269,10 @@ backgrounds can reuse the previous map's device buffer and resize it during the 
 The `gpuOperations` object in `graph.cook` counts completed GPU evaluations by node definition
 across the entire traversal, including nested graph instances. An unchanged cook can return an empty object.
 The `gpuDispatches` count includes each completed kernel in a multi-pass filter and counts a resident group once per kernel.
-The `gpuTransfers` object totals `inputUploadBytes`, `reusedInputBytes` and `readbackBytes` for those
-evaluations. A shared input already on the device counts once per operation that consumes it.
+The `gpuTransfers` object totals `inputUploadBytes`, `reusedInputBytes`, `deviceCopyBytes` and `readbackBytes`
+for those evaluations. A shared input already on the device counts once per operation that consumes it.
+`deviceCopyBytes` counts copies between device buffers. Blur reads its input and its first axis in place
+and reports zero, except on an adapter with fewer than five storage buffers per shader stage.
 Same-grid normalized Blend, Gradient Map, Normal, Levels and Blur nodes can consume an existing
 MaterialCraft device image. Supported Uniform nodes can create one directly. The shader stores the
 node's integer output precision before the next stage samples it. A CPU consumer requests a full

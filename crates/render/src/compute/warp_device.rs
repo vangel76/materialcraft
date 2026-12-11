@@ -163,6 +163,7 @@ impl BlurDevice {
             dispatches,
             input_upload_bytes,
             reused_input_bytes,
+            device_copy_bytes: 0,
             window_uploads: 0,
             index,
             readback: Some(readback),

@@ -8,6 +8,8 @@ pub struct BlurExecution {
     pub input_upload_bytes: u64,
     /// Bytes of distinct input planes that were already resident on the device.
     pub reused_input_bytes: u64,
+    /// Bytes copied between device buffers before a kernel could read them.
+    pub device_copy_bytes: u64,
     pub readback_bytes: u64,
     pub window_uploads: u32,
     pub setup_ms: f64,
