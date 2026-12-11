@@ -55,10 +55,15 @@ pub(crate) async fn properties(package: &Package, graph_index: usize, options: &
         .inputs
         .iter()
         .map(|(name, image)| (name.clone(), Image::filled(1, 1, image.kind(), [0.0; 4]).with_integer_sampling(image.integer_sampling())))
+        .chain(options.device_inputs.iter().filter_map(|(name, (output, _))| {
+            let crate::NodeOutput::Device(image) = output else { return None };
+            Some((name.clone(), Image::filled(1, 1, image.kind, [0.0; 4]).with_integer_sampling(true)))
+        }))
         .collect();
     let probe = Options {
         max_size: Some(1),
         inputs,
+        device_inputs: Default::default(),
         observer: None,
         previous_sampling: None,
         blur_executor: None,

@@ -147,6 +147,9 @@ fn graph_instances_preserve_a_matching_device_input_and_its_cache_key() {
     let input = child.add_node("input_grayscale", [0.0; 2]);
     child.node_mut(input).unwrap().params.insert("identifier".into(), Value::Text("field".into()));
     let output = child.add_node("output", [0.0; 2]);
+    // The instance also runs the scalar Switch probe before its image traversal
+    let switch = child.add_node("blend", [0.0; 2]);
+    child.node_mut(switch).unwrap().params.insert("mode".into(), Value::Enum(materialcraft_nodes::ops::SWITCH_BLEND_MODE as u32));
     child.connect(input, "output", output, "input").unwrap();
     let mut package = Package::new("Material");
     package.graphs.extend([parent, child]);
