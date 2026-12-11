@@ -26,6 +26,21 @@ pub trait MaterialPlane: Any + Send + Sync {
     fn bytes(&self) -> u64;
 }
 
+/// Image produced by a node before the evaluator attaches output metadata.
+pub enum ComputedImage {
+    Host(Image),
+    Device(Arc<dyn MaterialPlane>),
+}
+
+impl ComputedImage {
+    pub fn into_host(self) -> Option<Image> {
+        match self {
+            Self::Host(image) => Some(image),
+            Self::Device(plane) => plane.download(),
+        }
+    }
+}
+
 type HostFallback = Box<dyn FnOnce() -> Option<Image> + Send>;
 
 /// Material intermediate backed by the compute device until a CPU consumer requests pixels.

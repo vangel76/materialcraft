@@ -1,7 +1,7 @@
 use super::box_filter;
 use craft_texture::Image;
 use materialcraft_core::OutputFormat;
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
 
 /// One separable pass in source texels, after resolving size, pixel ratio and tiling.
 #[derive(Clone, Copy)]
@@ -47,12 +47,17 @@ pub trait BlurExecutor: Send + Sync {
         _size: [u32; 2],
         _format: OutputFormat,
         _cancel: Option<&AtomicBool>,
-    ) -> Option<(Image, super::BlurExecution)> {
+    ) -> Option<(Arc<dyn super::MaterialPlane>, super::BlurExecution)> {
         None
     }
 
     /// Draw ordered grayscale stamps in disjoint image tiles.
-    fn fx_map(&self, _batch: &crate::pattern::GpuRaster<'_>, _format: OutputFormat, _cancel: Option<&AtomicBool>) -> Option<(Image, super::BlurExecution)> {
+    fn fx_map(
+        &self,
+        _batch: &crate::pattern::GpuRaster<'_>,
+        _format: OutputFormat,
+        _cancel: Option<&AtomicBool>,
+    ) -> Option<(Arc<dyn super::MaterialPlane>, super::BlurExecution)> {
         None
     }
 

@@ -364,6 +364,7 @@ fn oversized_dispatch_declines_before_allocation_and_the_device_accepts_the_next
 #[ignore = "requires an admitted compute adapter"]
 fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
     use materialcraft_core::{PatternGraph, PatternNodeKind, Value};
+    use materialcraft_nodes::atomic::ComputedImage;
 
     let executor = NativeFilters::new(true, None);
     let def = find("fx_map").unwrap();
@@ -434,7 +435,10 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
             let reference = output_precision::apply((def.cook)(&ctx).unwrap().remove(0), ctx.format);
             let (actual, _, stats) = materialcraft_nodes::pattern::cook_with_executor(&ctx, &[], false, ctx.format, Some(&executor), None).unwrap();
             draws |= reference.data().iter().any(|&pixel| pixel != reference.data()[0]);
-            assert_eq!(stats.map(|stats| stats.dispatches), Some(1), "GPU path for {pattern}/{rotation}/{variation}");
+            let stats = stats.expect("an eligible procedural pattern must dispatch on the GPU");
+            assert_eq!((stats.dispatches, stats.readback_bytes), (1, 0), "GPU path for {pattern}/{rotation}/{variation}");
+            let ComputedImage::Device(plane) = actual else { panic!("pattern output must remain on the device") };
+            let actual = plane.download().unwrap();
             let code = |sample: f32| (sample * 65535.0).round() as u32;
             let (pixel, maximum) = actual
                 .data()

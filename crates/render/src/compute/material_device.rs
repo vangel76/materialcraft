@@ -305,6 +305,19 @@ fn buffer(device: &wgpu::Device, label: &'static str, size: u64, usage: Usage) -
 }
 
 impl BlurDevice {
+    pub(super) fn device_plane(&self, buffer: wgpu::Buffer, size: [u32; 2], kind: Kind) -> Arc<dyn MaterialPlane> {
+        Arc::new(BufferPlane {
+            buffer,
+            normalized: self.normalized.clone(),
+            size,
+            kind,
+            device: self.opened.device.clone(),
+            queue: self.opened.queue.clone(),
+            health: self.opened.health.clone(),
+            thumbnail: Arc::clone(&self.material_thumbnail),
+        })
+    }
+
     pub(super) fn material(
         &mut self,
         pass: &MaterialPass,
@@ -357,17 +370,7 @@ impl BlurDevice {
                 submit_to_host_ms: 0.0,
                 device_pass_ms: None,
             };
-            let output = BufferPlane {
-                buffer: job.output,
-                normalized: self.normalized.clone(),
-                size,
-                kind,
-                device: self.opened.device.clone(),
-                queue: self.opened.queue.clone(),
-                health: self.opened.health.clone(),
-                thumbnail: Arc::clone(&self.material_thumbnail),
-            };
-            return Some((Arc::new(output), stats));
+            return Some((self.device_plane(job.output, size, kind), stats));
         }
         let device = &self.opened.device;
         let limits = device.limits();
@@ -442,16 +445,6 @@ impl BlurDevice {
             return None;
         }
         self.opened.queue.submit([encoder.finish()]);
-        let plane = BufferPlane {
-            device: device.clone(),
-            queue: self.opened.queue.clone(),
-            health: self.opened.health.clone(),
-            buffer: output,
-            normalized: self.normalized.clone(),
-            size,
-            kind,
-            thumbnail: Arc::clone(&self.material_thumbnail),
-        };
         let execution = BlurExecution {
             adapter: self.name.clone(),
             dispatches: 1,
@@ -464,6 +457,6 @@ impl BlurDevice {
             submit_to_host_ms: 0.0,
             device_pass_ms: None,
         };
-        Some((Arc::new(plane), execution))
+        Some((self.device_plane(output, size, kind), execution))
     }
 }

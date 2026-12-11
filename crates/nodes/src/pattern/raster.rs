@@ -16,7 +16,7 @@ use crate::atomic::input_resize::{InputResize, resized_input};
 use crate::function::flush_subnormal;
 use crate::{
     CookContext,
-    atomic::{BlurExecution, BlurExecutor},
+    atomic::{BlurExecution, BlurExecutor, MaterialPlane},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -55,7 +55,7 @@ pub(super) fn render_gpu(
     format: OutputFormat,
     executor: &dyn BlurExecutor,
     cancel: Option<&AtomicBool>,
-) -> Option<(Image, BlurExecution)> {
+) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
     if context.b("color_mode")
         || !matches!(format, OutputFormat::U8 | OutputFormat::U16 | OutputFormat::Inherit)
         || groups.iter().all(DrawRun::is_empty)

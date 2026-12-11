@@ -1,7 +1,7 @@
 use super::{EvaluationContext, EvaluationState};
 use crate::{
     CookContext, CookResult,
-    atomic::{BlurExecution, BlurExecutor},
+    atomic::{BlurExecution, BlurExecutor, ComputedImage},
 };
 use craft_texture::{Image, Kind, Limits};
 use materialcraft_core::{OutputFormat, Value};
@@ -68,7 +68,8 @@ pub(crate) fn pixel_processor(context: &CookContext) -> CookResult {
 
 /// Cook the image and report published inputs read by the compiled pixel function.
 pub fn pixel_processor_with_dependencies(context: &CookContext) -> Result<(Image, bool), String> {
-    pixel_processor_with_executor(context, None, None).map(|(image, bound, _)| (image, bound))
+    let (image, bound, _) = pixel_processor_with_executor(context, None, None)?;
+    Ok((image.into_host().ok_or("pixel processor returned no host image")?, bound))
 }
 
 /// Cook using the native device when its scalar program matches the CPU representation.
@@ -76,7 +77,7 @@ pub fn pixel_processor_with_executor(
     context: &CookContext,
     executor: Option<&dyn BlurExecutor>,
     cancel: Option<&AtomicBool>,
-) -> Result<(Image, bool, Option<BlurExecution>), String> {
+) -> Result<(ComputedImage, bool, Option<BlurExecution>), String> {
     let graph = context.function("function").ok_or("missing pixel function")?;
     let gray = !context.b("color_mode");
     let kind = if gray { Kind::Gray } else { Kind::Color };
@@ -99,7 +100,7 @@ pub fn pixel_processor_with_executor(
         && let Some(shader) = super::pixel_shader::compile_pixel_shader(&program, &frame)
         && let Some((image, execution)) = executor.pixel_processor(&shader, [width, height], context.format, cancel)
     {
-        return Ok((image, reads_graph_parameter, Some(execution)));
+        return Ok((ComputedImage::Device(image), reads_graph_parameter, Some(execution)));
     }
 
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -136,7 +137,7 @@ pub fn pixel_processor_with_executor(
         rest.par_chunks_mut(row_len).for_each(|row| row.copy_from_slice(first));
     }
     let image = Image::from_data(width, height, kind, data, &Limits::default()).map_err(|e| e.to_string())?;
-    Ok((image, reads_graph_parameter, None))
+    Ok((ComputedImage::Host(image), reads_graph_parameter, None))
 }
 
 #[cfg(test)]

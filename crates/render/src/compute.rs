@@ -119,7 +119,13 @@ impl BlurExecutor for NativeFilters {
         })
     }
 
-    fn pixel_processor(&self, shader: &PixelShader, size: [u32; 2], format: OutputFormat, cancel: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {
+    fn pixel_processor(
+        &self,
+        shader: &PixelShader,
+        size: [u32; 2],
+        format: OutputFormat,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         let maximum = maximum_level(format)?;
         let pixels = u64::from(size[0]) * u64::from(size[1]);
         if !shader.grey || !shader.images.is_empty() || !size.iter().all(|side| side.is_power_of_two()) || pixels > (MAX_PLANE_BYTES / size_of::<f32>()) as u64
@@ -131,7 +137,7 @@ impl BlurExecutor for NativeFilters {
         self.run(pixels, pixels, false, cancel, |device, cancelled| device.pixel_processor(shader, size, maximum, cancelled))
     }
 
-    fn fx_map(&self, batch: &GpuRaster<'_>, format: OutputFormat, cancel: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {
+    fn fx_map(&self, batch: &GpuRaster<'_>, format: OutputFormat, cancel: Option<&AtomicBool>) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         let maximum = maximum_level(format)?;
         let pixels = u64::from(batch.size[0]) * u64::from(batch.size[1]);
         if batch.stamps.is_empty() || pixels > (MAX_PLANE_BYTES / size_of::<f32>()) as u64 {

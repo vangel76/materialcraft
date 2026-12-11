@@ -9,7 +9,7 @@ use crate::function::{EvaluationContext, EvaluationState, Program, compile_with_
 use crate::random::FunctionRandom;
 use crate::{
     CookContext, CookResult,
-    atomic::{BlurExecution, BlurExecutor},
+    atomic::{BlurExecution, BlurExecutor, ComputedImage},
 };
 use materialcraft_core::OutputFormat;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -317,7 +317,8 @@ pub fn cook_with_bound_properties(context: &CookContext, base_level_only: &[bool
 
 /// Cook the image and report live drawing inputs for a downstream pattern.
 pub fn cook_with_image_dependencies(context: &CookContext, base_level_only: &[bool], bound_property: bool) -> Result<(craft_texture::Image, bool), String> {
-    cook_with_executor(context, base_level_only, bound_property, OutputFormat::Inherit, None, None).map(|(image, bound, _)| (image, bound))
+    let (image, bound, _) = cook_with_executor(context, base_level_only, bound_property, OutputFormat::Inherit, None, None)?;
+    Ok((image.into_host().ok_or("pattern rasterizer returned no host image")?, bound))
 }
 
 pub fn cook_with_executor(
@@ -327,12 +328,13 @@ pub fn cook_with_executor(
     format: OutputFormat,
     executor: Option<&dyn BlurExecutor>,
     cancel: Option<&AtomicBool>,
-) -> Result<(craft_texture::Image, bool, Option<BlurExecution>), String> {
+) -> Result<(ComputedImage, bool, Option<BlurExecution>), String> {
     evaluate(context, base_level_only, MAX_VISITS, bound_property, format, executor, cancel)
 }
 
 pub(super) fn cook_with_visit_limit(context: &CookContext, base_level_only: &[bool], visit_limit: usize, bound_property: bool) -> CookResult {
-    evaluate(context, base_level_only, visit_limit, bound_property, OutputFormat::Inherit, None, None).map(|(image, _, _)| vec![image])
+    let (image, _, _) = evaluate(context, base_level_only, visit_limit, bound_property, OutputFormat::Inherit, None, None)?;
+    Ok(vec![image.into_host().ok_or("pattern rasterizer returned no host image")?])
 }
 
 fn evaluate(
@@ -343,7 +345,7 @@ fn evaluate(
     format: OutputFormat,
     executor: Option<&dyn BlurExecutor>,
     cancel: Option<&AtomicBool>,
-) -> Result<(craft_texture::Image, bool, Option<BlurExecution>), String> {
+) -> Result<(ComputedImage, bool, Option<BlurExecution>), String> {
     let Some(Value::PatternGraph(graph)) = context.params.get("pattern") else {
         return Err("missing pattern graph".into());
     };
@@ -991,11 +993,11 @@ fn evaluate(
         && let Some(executor) = executor
         && let Some((image, execution)) = raster::render_gpu(context, groups, &opacities, format, executor, cancel)
     {
-        return Ok((image, variables.bound_draw, Some(execution)));
+        return Ok((ComputedImage::Device(image), variables.bound_draw, Some(execution)));
     }
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err("cook cancelled".into());
     }
     let image = raster::render(context, groups, &opacities, nonfinite_gray_opacity, base_level_only, runtime_image_selector, &mut raster_work)?;
-    Ok((image, variables.bound_draw, None))
+    Ok((ComputedImage::Host(image), variables.bound_draw, None))
 }

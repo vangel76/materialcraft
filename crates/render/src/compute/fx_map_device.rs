@@ -1,16 +1,16 @@
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
-use craft_texture::{Image, Kind};
+use craft_texture::Kind;
 use materialcraft_nodes::{
-    atomic::BlurExecution,
+    atomic::{BlurExecution, MaterialPlane},
     pattern::{GpuRaster, TILE_SIDE},
 };
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
-use super::{blur_device::BlurDevice, blur_submission::BlurSubmission};
+use super::blur_device::BlurDevice;
 
 impl BlurDevice {
-    pub(super) fn fx_map(&mut self, batch: &GpuRaster<'_>, maximum: u32, cancelled: &dyn Fn() -> bool) -> Option<(Image, BlurExecution)> {
+    pub(super) fn fx_map(&mut self, batch: &GpuRaster<'_>, maximum: u32, cancelled: &dyn Fn() -> bool) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         let start = Instant::now();
         let device = &self.opened.device;
         let [width, height] = batch.size;
@@ -64,12 +64,6 @@ impl BlurDevice {
             usage: Usage::STORAGE | Usage::COPY_SRC,
             mapped_at_creation: false,
         });
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("FX-Map readback"),
-            size: plane_bytes,
-            usage: Usage::MAP_READ | Usage::COPY_DST,
-            mapped_at_creation: false,
-        });
         let upload =
             batch.source.filter(|_| resident.is_none()).map(|source| populate("FX-Map background", bytemuck::cast_slice(source.data()), Usage::STORAGE));
         let source = resident.as_ref().or(upload.as_ref()).unwrap_or(&self.normalized);
@@ -86,23 +80,22 @@ impl BlurDevice {
             pass.set_bind_group(0, &bindings, &[]);
             pass.dispatch_workgroups(groups[0], groups[1], 1);
         }
-        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, plane_bytes);
         if cancelled() || self.opened.health.fault().is_some() {
             return None;
         }
-        let submitted = Instant::now();
-        let index = self.opened.queue.submit([encoder.finish()]);
-        let job = BlurSubmission {
-            plane_bytes,
-            submitted,
+        self.opened.queue.submit([encoder.finish()]);
+        let stats = BlurExecution {
+            adapter: self.name.clone(),
             dispatches: 1,
             input_upload_bytes: (stamps.len() + bins.len() + 32) as u64 + if upload.is_some() { source_bytes } else { 0 },
             reused_input_bytes: if resident.is_some() { source_bytes } else { 0 },
+            readback_bytes: 0,
             window_uploads: 0,
-            index,
-            readback: Some(readback),
-            output,
+            setup_ms: 0.0,
+            encode_ms: start.elapsed().as_secs_f64() * 1000.0,
+            submit_to_host_ms: 0.0,
+            device_pass_ms: None,
         };
-        self.finish(job, start, batch.size, Kind::Gray, cancelled)
+        Some((self.device_plane(output, batch.size, Kind::Gray), stats))
     }
 }

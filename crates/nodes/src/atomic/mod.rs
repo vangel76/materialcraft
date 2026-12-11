@@ -57,6 +57,6 @@ pub use font::text_with_font;
 pub use gray_filter::GrayFilter;
 pub use levels::levels_fn;
 pub use material_pass::MaterialPass;
-pub use material_plane::{MaterialImage, MaterialInput, MaterialPlane};
+pub use material_plane::{ComputedImage, MaterialImage, MaterialInput, MaterialPlane};
 pub use normal::height_to_normal;
 pub use output::output_kind;

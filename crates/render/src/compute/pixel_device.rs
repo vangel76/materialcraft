@@ -1,10 +1,10 @@
-use super::{
-    blur_device::{BlurDevice, WORKGROUP_SIDE},
-    blur_submission::BlurSubmission,
+use super::blur_device::{BlurDevice, WORKGROUP_SIDE};
+use craft_texture::Kind;
+use materialcraft_nodes::{
+    atomic::{BlurExecution, MaterialPlane},
+    function::PixelShader,
 };
-use craft_texture::{Image, Kind};
-use materialcraft_nodes::{atomic::BlurExecution, function::PixelShader};
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
 impl BlurDevice {
@@ -14,7 +14,7 @@ impl BlurDevice {
         [width, height]: [u32; 2],
         maximum: u32,
         cancelled: &dyn Fn() -> bool,
-    ) -> Option<(Image, BlurExecution)> {
+    ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         let start = Instant::now();
         let device = &self.opened.device;
         let limits = device.limits();
@@ -58,7 +58,6 @@ impl BlurDevice {
         });
         let buffer = |label, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: plane_bytes, usage, mapped_at_creation: false });
         let output = buffer("Pixel Processor output", Usage::STORAGE | Usage::COPY_SRC);
-        let readback = buffer("Pixel Processor readback", Usage::MAP_READ | Usage::COPY_DST);
         let bound = [&settings, &output, &self.normalized];
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Pixel Processor buffers"),
@@ -73,25 +72,24 @@ impl BlurDevice {
             pass.set_bind_group(0, &bindings, &[]);
             pass.dispatch_workgroups(groups[0], groups[1], 1);
         }
-        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, plane_bytes);
 
         if cancelled() || self.opened.health.fault().is_some() {
             return None;
         }
 
-        let submitted = Instant::now();
-        let index = self.opened.queue.submit([encoder.finish()]);
-        let job = BlurSubmission {
-            plane_bytes,
-            submitted,
+        self.opened.queue.submit([encoder.finish()]);
+        let stats = BlurExecution {
+            adapter: self.name.clone(),
             dispatches: 1,
-            input_upload_bytes: 0,
+            input_upload_bytes: parameter_bytes,
             reused_input_bytes: 0,
+            readback_bytes: 0,
             window_uploads: 0,
-            index,
-            readback: Some(readback),
-            output,
+            setup_ms: 0.0,
+            encode_ms: start.elapsed().as_secs_f64() * 1000.0,
+            submit_to_host_ms: 0.0,
+            device_pass_ms: None,
         };
-        self.finish(job, start, [width, height], Kind::Gray, cancelled)
+        Some((self.device_plane(output, [width, height], Kind::Gray), stats))
     }
 }

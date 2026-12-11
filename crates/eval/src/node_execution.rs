@@ -10,7 +10,7 @@ use craft_texture::{Image, Kind};
 use materialcraft_core::{Node, OutputFormat, Package, Value};
 use materialcraft_nodes::{
     CookContext, GraphVariables,
-    atomic::{MaterialImage, MaterialInput, MaterialPass},
+    atomic::{ComputedImage, MaterialImage, MaterialInput, MaterialPass},
     find,
 };
 use std::{
@@ -670,37 +670,62 @@ pub(crate) async fn cook_node<'a>(
             && let Some(output) = crate::external_image::resize_bitmap(&context, package)
         {
             Ok(vec![output])
-        } else {
-            let result = if matches!(node.def.as_str(), "fx_map" | "pixel_processor") {
-                let drawing = if node.def == "fx_map" {
-                    materialcraft_nodes::pattern::cook_with_executor(
-                        &context,
-                        &base_level_only,
-                        bound_image,
-                        base.format,
-                        options.blur_executor,
-                        options.cancel,
-                    )
-                } else {
-                    materialcraft_nodes::function::pixel_processor_with_executor(&context, options.blur_executor, options.cancel)
+        } else if matches!(node.def.as_str(), "fx_map" | "pixel_processor") {
+            let pattern = node.def == "fx_map";
+            let drawing = if pattern {
+                materialcraft_nodes::pattern::cook_with_executor(&context, &base_level_only, bound_image, base.format, options.blur_executor, options.cancel)
+            } else {
+                materialcraft_nodes::function::pixel_processor_with_executor(&context, options.blur_executor, options.cancel)
+            };
+            drawing.map(|(image, reads_input, execution)| {
+                if let Some(execution) = execution {
+                    if let Some(work) = options.device_work {
+                        work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(&node.def, &execution);
+                    }
+                    if let Some(count) = options.gpu_progress {
+                        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    gpu = Some(Arc::new(execution));
+                }
+                // Cache the drawing program's dependency on graph inputs alongside its pixels
+                if reads_input && !bound_image {
+                    output_bases = Some(Arc::from([crate::ResolvedBaseParameters { bound_image: true, ..base }]));
+                }
+                let output = match image {
+                    ComputedImage::Host(image) => NodeOutput::Image(crate::output_precision::apply(image, base.format)),
+                    ComputedImage::Device(plane) => {
+                        let parameters = parameters.clone();
+                        let variables = bindings.values.clone();
+                        let fixed = bindings.fixed.to_vec();
+                        let assigned_integers = bindings.assigned_integers.to_vec();
+                        let image = MaterialImage::new([w, h], Kind::Gray, plane, move || {
+                            let bindings = BoundVariables { values: &variables, fixed: &fixed, assigned_integers: &assigned_integers };
+                            let context = CookContext {
+                                input_formats: &input_formats,
+                                format: base.format,
+                                w,
+                                h,
+                                seed,
+                                tile,
+                                inputs: &inputs,
+                                params: &parameters,
+                                resource: &|_| None,
+                                vars: &bindings,
+                            };
+                            let result = if pattern {
+                                materialcraft_nodes::pattern::cook_with_image_dependencies(&context, &base_level_only, bound_image)
+                            } else {
+                                materialcraft_nodes::function::pixel_processor_with_dependencies(&context)
+                            };
+                            result.ok().map(|(image, _)| crate::output_precision::apply(image, base.format))
+                        });
+                        NodeOutput::Device(Arc::new(image))
+                    }
                 };
-                drawing.map(|(image, reads_input, execution)| {
-                    if let Some(execution) = execution {
-                        if let Some(work) = options.device_work {
-                            work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(&node.def, &execution);
-                        }
-                        if let Some(count) = options.gpu_progress {
-                            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        gpu = Some(Arc::new(execution));
-                    }
-                    // A cached image carries dependencies read by its drawing program along with its pixels.
-                    if reads_input && !bound_image {
-                        output_bases = Some(Arc::from([crate::ResolvedBaseParameters { bound_image: true, ..base }]));
-                    }
-                    vec![image]
-                })
-            } else if node.def == "text"
+                vec![output]
+            })
+        } else {
+            let result = if node.def == "text"
                 && !context.text("fontdata").is_empty()
                 && let Some(font) = package.resource(context.text("fontdata"))
             {
