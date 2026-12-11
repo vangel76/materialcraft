@@ -775,7 +775,7 @@ fn handle_inner(app: &mut MaterialCraftApp, ctx: &egui::Context, method: &str, p
         }
         "view.screenshot" => {
             let shown = if p.get("view").and_then(Value::as_str) == Some("2d") { app.view2d.screenshot_pixels() } else { app.view3d.read_frame() };
-            let Some((width, height, pixels)) = shown else { return Some(err("could not read a rendered frame from that view")) };
+            let Some((width, height, pixels)) = shown else { return Some(err("that view has not drawn anything yet")) };
             match screenshot::encode_png(width as usize, height as usize, pixels.as_slice()) {
                 Ok(png) => {
                     let encoded = base64::engine::general_purpose::STANDARD.encode(png);
