@@ -155,6 +155,10 @@ impl MaterialImage {
         self.histogram.get()?.as_deref()
     }
 
+    pub fn histogram_unavailable(&self) -> bool {
+        matches!(self.histogram.get(), Some(None))
+    }
+
     pub fn host_pending(&self) -> bool {
         self.host.get().is_none()
     }

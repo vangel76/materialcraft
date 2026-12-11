@@ -77,7 +77,12 @@ fn input_histogram(app: &mut MaterialCraftApp, ui: &Ui, node: NodeId) -> Option<
     let bins = if let NodeOutput::Device(image) = output {
         let ctx = ui.ctx().clone();
         image.request_histogram(move || ctx.request_repaint());
-        image.ready_histogram()?
+        if image.histogram_unavailable() {
+            host_bins = histogram(image.ready_host()?);
+            &host_bins
+        } else {
+            image.ready_histogram()?
+        }
     } else {
         host_bins = histogram(output.ready_image()?);
         &host_bins

@@ -11,11 +11,22 @@ fn code_bin(code: u32) -> u32 {
     return (code * 255u + 32767u) / 65535u;
 }
 
+fn histogram_hash(seed: u32) -> u32 {
+    var value = (seed ^ (seed >> 16u)) * 0x7feb352du;
+    value = (value ^ (value >> 15u)) * 0x846ca68bu;
+    return value ^ (value >> 16u);
+}
+
 @compute @workgroup_size(8, 8)
 fn histogram(@builtin(global_invocation_id) id: vec3<u32>) {
     let grid = settings.size.zw;
     if any(id.xy >= grid) { return; }
-    let pixel = ((id.xy * 2u + 1u) * settings.size.xy) / (grid * 2u);
+    // Give each sample its own offset so periodic textures cannot align with the sample grid.
+    let first = id.xy * settings.size.xy / grid;
+    let limit = (id.xy + 1u) * settings.size.xy / grid;
+    let seed = id.y * grid.x + id.x;
+    let offset = vec2<u32>(histogram_hash(seed), histogram_hash(seed ^ 0x9e3779b9u)) % (limit - first);
+    let pixel = first + offset;
     let i = pixel.y * settings.size.x + pixel.x;
     if settings.channels == 1u {
         let gray = u32(clamp(bitcast<f32>(source[i]), 0.0, 1.0) * 255.0 + 0.5);
