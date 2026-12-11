@@ -15,28 +15,34 @@ use serde_json::{Value, json};
 
 use super::pixel_readout::PixelReadout;
 use super::shown::Shown;
+use super::shown_image::ShownImage;
+use super::texel_probe::{POINTER, SAMPLER};
+use super::texel_read::TexelRead;
 use crate::MaterialCraftApp;
 use crate::i18n::tr;
 
 /// `weight` is the panel's share of the row it fills; the caller (views-w4) passes it and adds no container.
 pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weight: f32) {
     let mut remove_sampler = false;
+    let hover = app.view2d.hover.map(|position| held_pixel(app, ui.ctx(), shown, position, POINTER));
+    let sampler = app.session.view2d.sampler.map(|sampler| held_pixel(app, ui.ctx(), shown, PixelReadout::position(shown.size, sampler), SAMPLER));
     let panel = Panel::new(tr("Information")).titled().actions([HeaderAction::Close]).fill_weight(weight).show(ui, |ui, _| {
         Stack::new().show(ui, |ui, _| {
-            ui.push_id("pointer", |ui| match app.view2d.hover {
-                Some(position) => {
-                    readout(ui, &PixelReadout::at(&shown.image, shown.size, position), shown.levels, false, &app.session.view2d);
+            ui.push_id("pointer", |ui| match hover {
+                Some(Some(pixel)) => {
+                    readout(ui, &pixel, shown.levels, false, &app.session.view2d);
                 }
+                Some(None) => reading(ui),
                 None => {
                     Text::new(tr("Move the pointer over the image to read its pixels")).shade(Shade::Muted).show(ui);
                 }
             });
 
-            if let Some(sampler) = app.session.view2d.sampler {
+            if let Some(sampler) = sampler {
                 Divider::horizontal().show(ui);
-                ui.push_id("sampler", |ui| {
-                    let position = PixelReadout::position(shown.size, sampler);
-                    remove_sampler = readout(ui, &PixelReadout::at(&shown.image, shown.size, position), shown.levels, true, &app.session.view2d);
+                ui.push_id("sampler", |ui| match sampler {
+                    Some(pixel) => remove_sampler = readout(ui, &pixel, shown.levels, true, &app.session.view2d),
+                    None => reading(ui),
                 });
             }
         });
@@ -48,6 +54,41 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weigh
     if panel.output.closed.is_some() {
         app.run("view.2d", json!({"information": false}));
     }
+}
+
+/// The readout of the displayed pixel `position` for the readout `slot`. While a device texel is on its way, the
+/// slot keeps showing its last pixel of the same image, which names its own position, so the panel does not flicker
+fn held_pixel(app: &mut MaterialCraftApp, ctx: &egui::Context, shown: &Shown, position: [u32; 2], slot: usize) -> Option<PixelReadout> {
+    let read = pixel(app, ctx, shown, position, slot);
+    let held = &mut app.view2d.readouts[slot];
+    match read {
+        Some(pixel) => {
+            *held = Some((shown.key, pixel));
+            Some(pixel)
+        }
+        None => held.filter(|(key, _)| *key == shown.key).map(|(_, pixel)| pixel),
+    }
+}
+
+/// The readout of the displayed pixel `position` for the readout `slot`. A device image reads that one texel in the
+/// background, so `None` until it arrives; only a texel the device cannot read falls back to the host pixels
+fn pixel(app: &MaterialCraftApp, ctx: &egui::Context, shown: &Shown, position: [u32; 2], slot: usize) -> Option<PixelReadout> {
+    let image = match &shown.image {
+        ShownImage::Host(image) => return Some(PixelReadout::at(image, shown.size, position)),
+        ShownImage::Device(image) => image,
+    };
+    let (position, texel) = PixelReadout::source_texel(image.size, shown.size, position);
+    let wake = ctx.clone();
+    match app.view2d.probe.read(image, texel, slot, move || wake.request_repaint()) {
+        TexelRead::Ready(color) => Some(PixelReadout::of(position, shown.size, color, shown.image.is_gray())),
+        TexelRead::Pending => None,
+        TexelRead::Unavailable => shown.image.host_or_request(ctx).map(|host| PixelReadout::at(host, shown.size, position)),
+    }
+}
+
+/// The line a readout shows while its pixel is on its way from the device
+fn reading(ui: &mut Ui) {
+    Text::new(tr("Reading the pixel")).shade(Shade::Muted).show(ui);
 }
 
 /// One readout: its color, its columns and, for the sampler, a button that removes it. True when that button was clicked

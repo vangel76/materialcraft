@@ -21,7 +21,14 @@ use crate::i18n::{tr, trf};
 /// `weight` is the panel's share of the row it fills; the caller (views-w4) passes it and adds no container.
 pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weight: f32) {
     let channel = if shown.image.is_gray() { HistogramChannel::Luminance } else { app.session.view2d.histogram_channel };
-    let histogram = counted(app, shown, channel);
+    // `None` while a device image's host pixels are on their way, or when they cannot come: the panel says which
+    // instead of counting nothing
+    let counted = counted(app, ui.ctx(), shown, channel);
+    let missing = counted.is_none().then(|| if shown.image.unreadable() { tr("The image could not be read from the GPU") } else { tr("Reading the image") });
+    let histogram = counted.unwrap_or_else(|| {
+        let series = if channel == HistogramChannel::Rgb { 3 } else { 1 };
+        Histogram { series: vec![[0; BINS]; series], pixels: 0, used: [0.0, 0.0] }
+    });
     let bits = if app.session.view2d.histogram_bits == 0 { shown.histogram_bits() } else { app.session.view2d.histogram_bits };
     let sqrt = app.session.view2d.histogram_sqrt;
     let selection = app.session.view2d.histogram_selection;
@@ -71,7 +78,12 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weigh
                     sqrt_pick = toggle.value().copied();
                 });
 
-                statistics(ui, &histogram, selection, bits);
+                match missing {
+                    Some(missing) => {
+                        Text::new(missing).shade(Shade::Muted).show(ui);
+                    }
+                    None => statistics(ui, &histogram, selection, bits),
+                }
             });
         });
     });
@@ -99,15 +111,16 @@ fn fraction(level: f32) -> f32 {
     level / (BINS - 1) as f32
 }
 
-/// The histogram of the shown image, counted once per image and channel
-fn counted(app: &mut MaterialCraftApp, shown: &Shown, channel: HistogramChannel) -> Histogram {
+/// The histogram of the shown image, counted once per image and channel. A device image counts once its host pixels
+/// arrive, read back in the background while the panel is open; until then `None`
+fn counted(app: &mut MaterialCraftApp, ctx: &egui::Context, shown: &Shown, channel: HistogramChannel) -> Option<Histogram> {
     let key = shown.key ^ (channel as u64 + 1).wrapping_mul(0x5851_f42d_4c95_7f2d);
     match &app.view2d.histogram {
-        Some((cached, histogram)) if *cached == key => histogram.clone(),
+        Some((cached, histogram)) if *cached == key => Some(histogram.clone()),
         _ => {
-            let histogram = Histogram::of(&shown.image, channel);
+            let histogram = Histogram::of(shown.image.host_or_request(ctx)?, channel);
             app.view2d.histogram = Some((key, histogram.clone()));
-            histogram
+            Some(histogram)
         }
     }
 }
@@ -135,4 +148,73 @@ fn statistics(ui: &mut Ui, histogram: &Histogram, selection: Option<[f32; 2]>, b
 
 fn bits_label(bits: u32) -> String {
     format!("{bits} {}", tr("bits"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use materialcraft_engine::core::{NodeId, OutputFormat};
+    use materialcraft_engine::image::{Image, Kind};
+    use materialcraft_engine::nodes::atomic::{MaterialImage, MaterialPlane};
+
+    use crate::view2d::shown_image::ShownImage;
+
+    /// A device plane whose readback waits while the test holds `gate`, and gives nothing when `lost`
+    #[derive(Default)]
+    struct GatedPlane {
+        gate: Mutex<()>,
+        lost: bool,
+    }
+
+    impl MaterialPlane for GatedPlane {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn download(&self) -> Option<Image> {
+            drop(self.gate.lock().unwrap_or_else(PoisonError::into_inner));
+            (!self.lost).then(|| Image::filled(4, 4, Kind::Gray, [0.5; 4]))
+        }
+
+        fn bytes(&self) -> u64 {
+            64
+        }
+    }
+
+    fn device_shown(plane: Arc<GatedPlane>, key: u64) -> (Arc<MaterialImage>, Shown) {
+        let image = Arc::new(MaterialImage::new([4, 4], Kind::Gray, OutputFormat::F32, plane, || None));
+        let shown = Shown {
+            node: NodeId(0),
+            image: ShownImage::Device(Arc::clone(&image)),
+            size: [4; 2],
+            key,
+            levels: None,
+            bits: "32",
+            refining_to: None,
+            draft: false,
+        };
+        (image, shown)
+    }
+
+    #[test]
+    fn the_histogram_of_a_device_image_waits_for_its_pixels_instead_of_counting_none() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
+        let ctx = egui::Context::default();
+        let plane = Arc::new(GatedPlane::default());
+        let (image, shown) = device_shown(Arc::clone(&plane), 1);
+
+        let gate = plane.gate.lock().unwrap();
+        assert!(counted(&mut app, &ctx, &shown, HistogramChannel::Luminance).is_none(), "an empty count while the pixels are on their way");
+        assert!(!shown.image.unreadable());
+        drop(gate);
+        // Waits for the readback the panel asked for
+        image.host();
+        assert_eq!(counted(&mut app, &ctx, &shown, HistogramChannel::Luminance).map(|histogram| histogram.pixels), Some(16));
+
+        let (lost, shown) = device_shown(Arc::new(GatedPlane { lost: true, ..GatedPlane::default() }), 2);
+        assert!(lost.host().is_none());
+        assert!(counted(&mut app, &ctx, &shown, HistogramChannel::Luminance).is_none() && shown.image.unreadable(), "a lost readback is not pending");
+    }
 }

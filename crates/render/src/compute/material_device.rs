@@ -44,6 +44,27 @@ pub(crate) fn resident_plane<'a>(image: &'a materialcraft_nodes::atomic::Materia
     (&plane.device == device && plane.health.fault().is_none()).then_some(&plane.buffer)
 }
 
+/// A gray plane holding exactly `values` on `device`, for tests that need stored floats no pass would write (NaN)
+#[cfg(test)]
+pub(crate) fn gray_plane(device: &wgpu::Device, queue: &wgpu::Queue, health: DeviceHealth, size: [u32; 2], values: &[f32]) -> Arc<dyn MaterialPlane> {
+    let stored = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Test gray plane"),
+        contents: bytemuck::cast_slice(values),
+        usage: Usage::STORAGE | Usage::COPY_SRC,
+    });
+    Arc::new(BufferPlane {
+        buffer: stored,
+        normalized: buffer(device, "Test normalized", 4, Usage::STORAGE),
+        size,
+        kind: Kind::Gray,
+        device: device.clone(),
+        queue: queue.clone(),
+        health,
+        thumbnail: Arc::default(),
+        histogram: Arc::default(),
+    })
+}
+
 struct ValueBuffer(BufferPlane);
 
 impl MaterialPlane for ValueBuffer {

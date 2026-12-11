@@ -80,3 +80,5 @@ tempfile = "3"
 eframe = { workspace = true, features = ["x11"] }
 # Offscreen renders of the real UI (tests/snapshot.rs).
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot", "eframe"] }
+# A compute device for the resident 2D view picture tests (view2d/device_display.rs).
+craft-gpu-device = { workspace = true }

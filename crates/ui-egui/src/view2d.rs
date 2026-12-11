@@ -4,6 +4,10 @@
 //! color handling on the left; tiling, sizing and zoom on the right).
 
 mod bottom_toolbar;
+#[cfg(not(target_arch = "wasm32"))]
+mod device_display;
+#[cfg(not(target_arch = "wasm32"))]
+mod device_picture;
 mod display;
 mod histogram;
 mod histogram_panel;
@@ -13,6 +17,9 @@ mod information_panel;
 mod output_choice;
 mod pixel_readout;
 mod shown;
+mod shown_image;
+mod texel_probe;
+mod texel_read;
 mod top_toolbar;
 mod uv_overlay;
 mod view2d_state;
@@ -106,11 +113,15 @@ pub(crate) fn copy_snapshot(app: &MaterialCraftApp) -> Result<Option<materialcra
     if shown.refining_to.is_some() {
         return Err(tr("The full-resolution image is not ready yet"));
     }
-    let Some((width, height, pixels)) = &app.view2d.shown else { return Ok(None) };
+    if app.view2d.shown.is_none() && app.view2d.device_shown.is_none() {
+        return Ok(None);
+    }
     if app.view2d.provisional_size.is_some() || app.view2d.shown_revision != Some(viewport::revision(&shown, &app.session.view2d)) {
         return Err(tr("The updated image has not been drawn yet"));
     }
-    Ok(Some(materialcraft_engine::DisplaySnapshot::image(*width, *height, pixels.clone(), app.view2d.shown_premultiplied)))
+    // A picture the device draws is read back only for this explicit copy
+    let Some((width, height, pixels)) = app.view2d.copied_pixels()? else { return Ok(None) };
+    Ok(Some(materialcraft_engine::DisplaySnapshot::image(width, height, pixels, app.view2d.shown_premultiplied)))
 }
 
 /// Runs the 2D view's command `id` (`view2d.fit`, `view2d.tiled`, `view2d.channel.*`); true when the id was its own.
@@ -205,7 +216,11 @@ fn panels(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, information: b
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_image(app: &mut MaterialCraftApp) {
     let Some(shown) = Shown::current(app).filter(|image| image.refining_to.is_none()) else { return };
-    let image = shown.image;
+    // An image the device draws is read back only now, for the file
+    let Some(image) = shown.image.materialized() else {
+        app.toast(tr("The image could not be read from the GPU"), true);
+        return;
+    };
     let name = shown_name(app, shown.node).unwrap_or_else(|| "image".into());
     let dialog =
         craft_host::PickRequest::save("export").file_name(format!("{name}.png")).filter("PNG", &["png"]).filter("OpenEXR", &["exr"]).filter("TGA", &["tga"]);

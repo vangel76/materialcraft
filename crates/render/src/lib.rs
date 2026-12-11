@@ -27,6 +27,8 @@ mod compute;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gpu_viewport;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod image_display;
+#[cfg(not(target_arch = "wasm32"))]
 pub use compute::presentation_executor;
 #[cfg(not(target_arch = "wasm32"))]
 pub use craft_gpu_device::DeviceHealth;
