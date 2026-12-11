@@ -9,7 +9,7 @@ pub enum MaterialPass {
     Gradient { table: Image },
     Blur { passes: [super::BlurAxis; 2] },
     ShearedBlur { axis: super::BlurAxis, uv_slope: f32 },
-    Levels { table: Vec<f32> },
+    Levels { curve: super::LevelsCurve },
     Grayscale { weights: [f32; 4], flatten: bool, matte: f32 },
     Shuffle { selectors: [u32; 4] },
     Sharpen { weights: [f32; 3], tile: [bool; 2] },
@@ -62,22 +62,8 @@ impl MaterialPass {
                 Some((Self::ShearedBlur { axis, uv_slope }, Kind::Gray))
             }
             "levels" => {
-                let source = input(0)?;
-                if let MaterialInput::Host(image) = source {
-                    if !image.integer_sampling() || !image.is_portable_unorm() {
-                        return None;
-                    }
-                    // Integer sampling also tags intermediate images with fractional stored values
-                    let mut canonical = true;
-                    image.visit_float_samples(|samples| {
-                        canonical &= samples.iter().all(|&value| ((value * 65535.0).round() / 65535.0).to_bits() == value.to_bits());
-                    });
-                    if !canonical {
-                        return None;
-                    }
-                }
-                let kind = source.kind();
-                Some((Self::Levels { table: super::levels::table(context, kind) }, kind))
+                let kind = input(0)?.kind();
+                Some((Self::Levels { curve: super::levels::resolved_curve(context, kind) }, kind))
             }
             "grayscale_conversion" if input(0).is_some() => {
                 let (weights, flatten, matte) = super::grayscale_conversion::controls(context);

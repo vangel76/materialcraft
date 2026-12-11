@@ -47,11 +47,26 @@ fn levels(context: &CookContext) -> CookResult {
     Ok(vec![image.map(image.kind(), |pixel| std::array::from_fn(|c| ranges[c].map(pixel[c], clamp)))])
 }
 
-pub(super) fn table(context: &CookContext<'_>, kind: Kind) -> Vec<f32> {
-    let ranges = ranges(context, kind == Kind::Gray);
-    let clamp = context.b("clamp_intermediate");
-    let channels = &ranges[..kind.channels()];
-    (0..=u16::MAX).flat_map(|level| channels.iter().map(move |range| range.map(f32::from(level) / f32::from(u16::MAX), clamp))).collect()
+pub struct LevelsCurve {
+    ranges: [ChannelRange; 4],
+    channels: usize,
+    clamp: bool,
+}
+
+impl LevelsCurve {
+    pub fn table_bytes(&self) -> u64 {
+        (u64::from(u16::MAX) + 1) * self.channels as u64 * size_of::<f32>() as u64
+    }
+
+    pub fn table(&self) -> Vec<f32> {
+        (0..=u16::MAX)
+            .flat_map(|level| self.ranges[..self.channels].iter().map(move |range| range.map(f32::from(level) / f32::from(u16::MAX), self.clamp)))
+            .collect()
+    }
+}
+
+pub(super) fn resolved_curve(context: &CookContext<'_>, kind: Kind) -> LevelsCurve {
+    LevelsCurve { ranges: ranges(context, kind == Kind::Gray), channels: kind.channels(), clamp: context.b("clamp_intermediate") }
 }
 
 fn ranges(context: &CookContext<'_>, gray: bool) -> [ChannelRange; 4] {

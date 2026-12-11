@@ -437,6 +437,24 @@ impl BlurDevice {
             return None;
         }
         let input = |index: usize| inputs.get(index).copied().flatten();
+        if let MaterialPass::Levels { curve } = pass {
+            if curve.table_bytes() > limits.max_buffer_size.min(limits.max_storage_buffer_binding_size) {
+                return None;
+            }
+            if let Some(MaterialInput::Host(image)) = input(0) {
+                if !image.integer_sampling() || !image.is_portable_unorm() {
+                    return None;
+                }
+                // Integer sampling also tags intermediate images with fractional values
+                let mut canonical = true;
+                image.visit_float_samples(|samples| {
+                    canonical &= samples.iter().all(|&value| ((value * 65535.0).round() / 65535.0).to_bits() == value.to_bits());
+                });
+                if !canonical {
+                    return None;
+                }
+            }
+        }
         let previous = |input| match input {
             MaterialInput::Host(image) => self.resident(image).cloned(),
             _ => None,
@@ -461,13 +479,11 @@ impl BlurDevice {
                 uploaded += b.size();
                 ([1, 0, 0, 0], [table.width(), 0, 0, 0], (RGBA_FLOAT, b), (0, empty.clone()))
             }
-            MaterialPass::Levels { table } => {
-                if size_of_val(table.as_slice()) as u64 > limits.max_buffer_size.min(limits.max_storage_buffer_binding_size) {
-                    return None;
-                }
+            MaterialPass::Levels { curve } => {
+                let table = curve.table();
                 let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Material levels table"),
-                    contents: bytemuck::cast_slice(table),
+                    contents: bytemuck::cast_slice(&table),
                     usage: Usage::STORAGE,
                 });
                 uploaded += b.size();

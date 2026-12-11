@@ -55,7 +55,7 @@ pub use directional_blur::directional_blur_with;
 pub use directional_warp::{WarpSampling, directional_warp_with};
 pub use font::text_with_font;
 pub use gray_filter::GrayFilter;
-pub use levels::levels_fn;
+pub use levels::{LevelsCurve, levels_fn};
 pub use material_pass::MaterialPass;
 pub use material_plane::{ComputedImage, MaterialImage, MaterialInput, MaterialPlane};
 pub use normal::height_to_normal;

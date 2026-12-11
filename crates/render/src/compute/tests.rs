@@ -578,7 +578,7 @@ fn oblique_directional_blur_keeps_its_normalized_result_on_device() {
 fn pixel_filters_keep_normalized_color_and_grayscale_on_device() {
     use materialcraft_core::Value;
 
-    let executor = NativeFilters::new(true, None);
+    let mut executor = NativeFilters::new(true, None);
     let [width, height] = [64, 32];
     let code = |n: u32| (n % 65536) as f32 / 65535.0;
     let gray = Image::gray(width, height, |x, y| code(x * 127 + y * 889)).with_integer_sampling(true);
@@ -633,6 +633,35 @@ fn pixel_filters_keep_normalized_color_and_grayscale_on_device() {
         let delta = actual.data().iter().zip(expected.data()).map(|(&actual, &expected)| (actual - expected).abs()).fold(0.0, f32::max);
         assert!(delta <= 1.01 / 65535.0, "{name} {kind:?} exceeds one U16 level: {delta}");
     }
+
+    let size = [width, height];
+    let uniform = MaterialPass::Uniform { color: [0.27; 4] };
+    let (plane, _) = executor.material_pass(&uniform, &[], size, Kind::Gray, OutputFormat::U16, None).unwrap();
+    let input = materialcraft_nodes::atomic::MaterialImage::new(size, Kind::Gray, plane, || None);
+    executor.force = false;
+    let pass = MaterialPass::Sharpen { weights: [1.0, 1.0, 5.0], tile: [true; 2] };
+    let (_, execution) = executor
+        .material_pass(&pass, &[Some(MaterialInput::Device(&input))], size, Kind::Gray, OutputFormat::U16, None)
+        .expect("an already resident preview stays on the GPU at small sizes");
+    assert_eq!(execution.input_upload_bytes, 0);
+    assert!(input.ready_host().is_none());
+}
+
+#[test]
+#[ignore = "requires an admitted compute adapter"]
+fn preview_histogram_samples_both_tones_in_periodic_images() {
+    let executor = NativeFilters::new(true, None);
+    let shader = PixelShader {
+        source: "fn evaluate_pixel(p: vec2f) -> f32 { let xy = vec2u(p * 512.0); return f32((xy.x + xy.y) & 1u); }".into(),
+        uniforms: Vec::new(),
+        images: Vec::new(),
+        grey: true,
+    };
+    let (plane, execution) = executor.pixel_processor(&shader, [512; 2], OutputFormat::U16, None).unwrap();
+    assert_eq!(execution.readback_bytes, 0);
+    let bins = plane.histogram().unwrap();
+    assert_eq!(bins[0].iter().sum::<u32>(), 256 * 256);
+    assert!(bins[0][0].abs_diff(bins[0][255]) < 2048);
 }
 
 #[test]

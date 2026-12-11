@@ -95,7 +95,7 @@ impl BlurExecutor for NativeFilters {
         }
 
         let pixels = u64::from(w) * u64::from(h);
-        self.run(pixels, pixels * passes.len() as u64, false, cancel, |device, cancelled| device.filter(image, passes, maximum, cancelled))
+        self.run(pixels, pixels * passes.len() as u64, false, false, cancel, |device, cancelled| device.filter(image, passes, maximum, cancelled))
     }
 
     fn directional_warp(&self, source: &Image, map: &Image, sampling: WarpSampling, cancel: Option<&AtomicBool>) -> Option<(Image, BlurExecution)> {
@@ -114,7 +114,7 @@ impl BlurExecutor for NativeFilters {
         }
         let pixels = u64::from(map.width()) * u64::from(map.height());
         // Four texture taps and a second input. Include both transfers when choosing the cold crossover.
-        self.run(pixels, pixels * 2, true, cancel, |device, cancelled| {
+        self.run(pixels, pixels * 2, true, false, cancel, |device, cancelled| {
             device.filters(&[source, map], &[GrayFilter::DirectionalWarp { source: 0, map: 1, sampling }], map, cancelled)
         })
     }
@@ -134,7 +134,7 @@ impl BlurExecutor for NativeFilters {
         }
 
         // Reuse the filter device and its existing warm/cold scheduling.
-        self.run(pixels, pixels, false, cancel, |device, cancelled| device.pixel_processor(shader, size, maximum, cancelled))
+        self.run(pixels, pixels, false, false, cancel, |device, cancelled| device.pixel_processor(shader, size, maximum, cancelled))
     }
 
     fn fx_map(&self, batch: &GpuRaster<'_>, format: OutputFormat, cancel: Option<&AtomicBool>) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
@@ -149,7 +149,8 @@ impl BlurExecutor for NativeFilters {
         let visits = u64::from(*batch.tiles.get(tile_count)?).checked_sub(tile_count as u64 + 1)?;
         let samples = visits * u64::from(materialcraft_nodes::pattern::TILE_SIDE.pow(2));
         // The CPU visits each stamp separately; dense tiles amortize device setup at smaller sizes
-        self.run(samples, samples.saturating_mul(4), false, cancel, |device, cancelled| device.fx_map(batch, maximum, cancelled))
+        let resident = matches!(batch.source, Some(MaterialInput::Device(_)));
+        self.run(samples, samples.saturating_mul(4), false, resident, cancel, |device, cancelled| device.fx_map(batch, maximum, cancelled))
     }
 
     fn material_pass(
@@ -163,7 +164,8 @@ impl BlurExecutor for NativeFilters {
     ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         let maximum = maximum_level(destination)?;
         let pixels = u64::from(size[0]) * u64::from(size[1]);
-        self.run(pixels, pixels * 2, false, cancel, |device, cancelled| device.material(pass, inputs, size, kind, maximum, cancelled))
+        let resident = inputs.iter().flatten().any(|input| matches!(input, MaterialInput::Device(_)));
+        self.run(pixels, pixels * 2, false, resident, cancel, |device, cancelled| device.material(pass, inputs, size, kind, maximum, cancelled))
     }
 
     fn gpu_function(
@@ -194,7 +196,7 @@ impl BlurExecutor for NativeFilters {
             return None;
         }
         let pixels = u64::from(grid.width()) * u64::from(grid.height());
-        self.run(pixels, pixels.saturating_mul(filters.len() as u64), true, cancel, |device, cancelled| device.filters(inputs, filters, grid, cancelled))
+        self.run(pixels, pixels.saturating_mul(filters.len() as u64), true, false, cancel, |device, cancelled| device.filters(inputs, filters, grid, cancelled))
     }
 }
 
@@ -224,6 +226,7 @@ impl NativeFilters {
         pixels: u64,
         cold_work: u64,
         warp: bool,
+        resident: bool,
         cancel: Option<&AtomicBool>,
         submit: impl FnOnce(&mut BlurDevice, &dyn Fn() -> bool) -> Option<(T, BlurExecution)>,
     ) -> Option<(T, BlurExecution)> {
@@ -235,7 +238,7 @@ impl NativeFilters {
         // transient contention cannot decline a GPU-supported job.
         let mut slot = self.device.lock().ok()?;
         let too_small = if slot.cold() && self.gpu.is_none() { cold_work < COLD_PIXEL_PASSES } else { pixels < WARM_PIXELS };
-        if cancelled() || (!self.force && too_small) {
+        if cancelled() || (!self.force && !resident && too_small) {
             return None;
         }
         let (device, setup_ms) = slot.acquire(self.force, warp, self.gpu.as_ref())?;
