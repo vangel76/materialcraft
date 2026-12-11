@@ -16,13 +16,13 @@ impl BlurAxis {
         self.reach > 2.0 && length.is_power_of_two() && self.reach + 0.5 <= length as f32
     }
 
-    /// Ordered, paired-window taps for one output coordinate. Indices are already addressed.
-    pub fn normalized_taps(self, length: u32, position: u32) -> Vec<super::BlurTap> {
-        if position >= length || !self.supports_normalized_window(length) {
+    /// Ordered taps for one output coordinate, including transverse reads at a sheared seam.
+    pub fn normalized_taps(self, length: u32, position: u32, uv_slope: Option<f32>) -> Vec<super::BlurTap> {
+        if position >= length || (uv_slope.is_none() && !self.supports_normalized_window(length)) {
             return Vec::new();
         }
 
-        box_filter::normalized_taps(self, length, position)
+        box_filter::normalized_taps(self, length, position, uv_slope)
     }
 }
 

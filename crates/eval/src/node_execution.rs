@@ -362,7 +362,7 @@ pub(crate) async fn cook_node<'a>(
 
     let started_ms = now_ms();
     if !node.disabled
-        && matches!(node.def.as_str(), "blend" | "gradient_map" | "normal" | "blur" | "levels" | "uniform")
+        && matches!(node.def.as_str(), "blend" | "gradient_map" | "normal" | "blur" | "directional_blur" | "levels" | "uniform")
         && let Some(executor) = options.blur_executor
         && let Some(definition) = definition
     {
@@ -392,7 +392,7 @@ pub(crate) async fn cook_node<'a>(
             let opacity_can_change = dynamic_blend_opacity && node.def == "blend";
             let format = base.format;
             let fallback_variables: BTreeMap<String, Value> =
-                ["$pixelsize", "$tiling"].into_iter().filter_map(|name| variables.get(name).map(|value| (name.into(), value.clone()))).collect();
+                ["$pixelsize", "$pixelratio", "$tiling"].into_iter().filter_map(|name| variables.get(name).map(|value| (name.into(), value.clone()))).collect();
             let image = MaterialImage::new([w, h], kind, plane, move || {
                 let images = fallback_inputs
                     .iter()

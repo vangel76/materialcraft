@@ -315,18 +315,41 @@ impl BlurDevice {
         cancelled: &dyn Fn() -> bool,
     ) -> Option<(Arc<dyn MaterialPlane>, BlurExecution)> {
         let start = Instant::now();
-        if let MaterialPass::Blur { passes } = pass {
-            let MaterialInput::Device(input) = inputs.first().copied().flatten()? else { return None };
-            let plane = input.plane.as_any().downcast_ref::<BufferPlane>()?;
-            if plane.device != self.opened.device {
-                return None;
-            }
-            let job = self.submit_resident(size, &plane.buffer, passes, maximum, cancelled)?;
+        let blur = match pass {
+            MaterialPass::Blur { passes } => Some((passes.as_slice(), None)),
+            MaterialPass::ShearedBlur { axis, uv_slope } => Some((std::slice::from_ref(axis), Some(*uv_slope))),
+            _ => None,
+        };
+        if let Some((passes, uv_slope)) = blur {
+            let input = inputs.first().copied().flatten()?;
+            let (buffer, uploaded, reused) = match input {
+                MaterialInput::Device(input) => {
+                    let plane = input.plane.as_any().downcast_ref::<BufferPlane>()?;
+                    if plane.device != self.opened.device || input.kind != Kind::Gray {
+                        return None;
+                    }
+                    (plane.buffer.clone(), 0, plane.buffer.size())
+                }
+                MaterialInput::Host(image) if uv_slope.is_some() && image.is_gray() && image.integer_sampling() && image.is_portable_unorm() => {
+                    if let Some(resident) = self.resident(image) {
+                        (resident.clone(), 0, resident.size())
+                    } else {
+                        let (bytes, _) = self.blur_sizes(size, kind, passes)?;
+                        (super::upload_plane(&self.opened.device, "Directional blur input", image)?, bytes, 0)
+                    }
+                }
+                MaterialInput::Host(_) => return None,
+            };
+            let job = if let Some(slope) = uv_slope {
+                self.submit_sheared(size, &buffer, *passes.first()?, slope, maximum, cancelled)?
+            } else {
+                self.submit_resident(size, &buffer, passes, maximum, cancelled)?
+            };
             let stats = BlurExecution {
                 adapter: self.name.clone(),
                 dispatches: job.dispatches,
-                input_upload_bytes: 0,
-                reused_input_bytes: job.reused_input_bytes,
+                input_upload_bytes: uploaded,
+                reused_input_bytes: reused,
                 readback_bytes: 0,
                 window_uploads: job.window_uploads,
                 setup_ms: 0.0,
@@ -336,13 +359,13 @@ impl BlurDevice {
             };
             let output = BufferPlane {
                 buffer: job.output,
-                normalized: plane.normalized.clone(),
+                normalized: self.normalized.clone(),
                 size,
                 kind,
-                device: plane.device.clone(),
-                queue: plane.queue.clone(),
-                health: plane.health.clone(),
-                thumbnail: Arc::clone(&plane.thumbnail),
+                device: self.opened.device.clone(),
+                queue: self.opened.queue.clone(),
+                health: self.opened.health.clone(),
+                thumbnail: Arc::clone(&self.material_thumbnail),
             };
             return Some((Arc::new(output), stats));
         }
@@ -370,7 +393,7 @@ impl BlurDevice {
         let mut load = |i: usize, input| material.input(device, input, previous[i].clone(), &mut uploaded, &mut reused);
         let (a_mode, a) = if let Some(source) = input(0) { load(0, source)? } else { (0, empty.clone()) };
         let (operation, parameters, (b_mode, b), (mask_mode, mask)) = match pass {
-            MaterialPass::Blur { .. } => return None,
+            MaterialPass::Blur { .. } | MaterialPass::ShearedBlur { .. } => return None,
             MaterialPass::Blend { mode, opacity, alpha, color_blending } => {
                 let bg = load(1, input(1)?)?;
                 let mask = if let Some(input) = input(2) { load(2, input)? } else { (0, empty.clone()) };

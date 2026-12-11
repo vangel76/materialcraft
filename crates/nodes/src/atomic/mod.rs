@@ -50,7 +50,7 @@ pub use blend::{blend_selected_input, blend_with_opacity};
 pub use blur::blur_with;
 pub use blur_axis::{BlurAxis, BlurDispatch, BlurExecutor};
 pub use blur_execution::BlurExecution;
-pub use blur_tap::BlurTap;
+pub use blur_tap::{BlurSample, BlurTap};
 pub use directional_blur::directional_blur_with;
 pub use directional_warp::{WarpSampling, directional_warp_with};
 pub use font::text_with_font;

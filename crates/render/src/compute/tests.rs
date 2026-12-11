@@ -500,6 +500,48 @@ fn gray_filter_plan_reuses_packed_inputs_without_expanding_host_storage() {
 
 #[test]
 #[ignore = "requires an admitted compute adapter"]
+fn oblique_directional_blur_keeps_its_normalized_result_on_device() {
+    use craft_gpu_device::{Preference, Request, open};
+    use materialcraft_core::Value;
+
+    let limits = wgpu::Limits { max_storage_buffer_binding_size: 1 << 18, max_storage_buffers_per_shader_stage: 4, ..Default::default() };
+    let request = Request { limits: Some(limits), ..Default::default() };
+    let opened = open(&super::blur_device::filter_instance().unwrap(), None, &Preference::Auto, &request).unwrap();
+    let executor = NativeFilters::new(true, None);
+    *executor.device.lock().unwrap() = FilterDeviceState::Ready(Box::new(BlurDevice::from_opened(opened, true).unwrap()));
+    let definition = find("directional_blur").unwrap();
+    let source = Image::gray(128, 64, |x, y| (((x ^ y) * 719 + y * 151) % 65536) as f32 / 65535.0).with_integer_sampling(true);
+    let variables = BTreeMap::new();
+    let inputs = [Some(source.clone())];
+    let material = [Some(MaterialInput::Host(&source))];
+
+    for (angle, format) in [(0.081, OutputFormat::U16), (0.214, OutputFormat::U16), (-0.329, OutputFormat::U8), (0.125, OutputFormat::U16)] {
+        let parameters = resolve_params(definition, &BTreeMap::from([("angle".into(), Value::Float(angle)), ("intensity".into(), Value::Float(42.0))]));
+        let context = CookContext {
+            w: 128,
+            h: 64,
+            format,
+            seed: 0,
+            tile: true,
+            inputs: &inputs,
+            input_formats: &[OutputFormat::U16],
+            params: &parameters,
+            resource: &|_| None,
+            vars: &variables,
+        };
+        let expected = output_precision::apply((definition.cook)(&context).unwrap().remove(0), format);
+        let (pass, kind) = MaterialPass::prepare(definition.id, &context, &material).expect("an oblique normalized blur must have a GPU pass");
+        let (plane, stats) = executor.material_pass(&pass, &material, [128, 64], kind, format, None).expect("the GPU must publish a resident result");
+        assert_eq!(stats.readback_bytes, 0);
+        assert!(stats.dispatches > 2, "the pass must shear, blur and undo the shear");
+        let actual = plane.download().unwrap();
+        let mismatches = actual.data().iter().zip(expected.data()).filter(|(actual, expected)| actual.to_bits() != expected.to_bits()).count();
+        assert_eq!(mismatches, 0, "angle {angle} at {format:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires an admitted compute adapter"]
 fn material_filters_keep_normalized_intermediates_on_the_device() {
     use materialcraft_core::Value;
     use materialcraft_nodes::atomic::MaterialImage;

@@ -22,22 +22,15 @@ pub fn directional_blur_with(context: &CookContext, dispatch: &mut super::BlurDi
     let angle = context.f("angle");
     let intensity = context.f("intensity");
     let (input, source_format) = input_resize::blur_input(context, intensity);
-    const BASE_RESOLUTION: f32 = 256.0;
-    const MAX_HALF_SAMPLES: i32 = 512;
-    let stretched = context.w != context.h && context.vars.get("$pixelratio").and_then(Value::as_i32) == Some(0);
-    let extent = |side: u32| (intensity.max(0.0) * side as f32 / BASE_RESOLUTION - 0.5).max(0.0);
-    let [extent_x, extent_y] = if stretched { [context.w, context.h].map(extent) } else { [extent(context.w.min(context.h)); 2] };
+    let ([extent_x, extent_y], stretched) = extents(context);
     if extent_x == 0.0 && extent_y == 0.0 {
         return Ok(vec![input]);
     }
 
     let tile = context.tiling_axes();
-    let radians = angle * std::f32::consts::TAU;
-    if !radians.is_finite() {
+    let Some((radians, sine, cosine)) = projected_direction(angle) else {
         return Err("directional blur angle exceeds the finite radian range".into());
-    }
-    let sine = projected_sine(radians.abs()) * radians.signum();
-    let cosine = projected_sine(radians.abs() + std::f32::consts::FRAC_PI_2);
+    };
     let quarters = angle * 4.0;
     let cardinal = (quarters.fract() == 0.0).then_some(quarters % 2.0 == 0.0);
     // On a rectangle one pixel extent can vanish before projection. Its surviving axis sets the tap layout.
@@ -95,16 +88,8 @@ pub fn directional_blur_with(context: &CookContext, dispatch: &mut super::BlurDi
         return Ok(vec![box_filter::short_line(&input, short_reach, [u / span, v / span], tile, source_format)]);
     }
     if tile == [true; 2] && context.w == input.width() && context.h == input.height() {
-        // Compare the components before rounding the direction to the sample grid.
-        let (line_y, line_x) = f64::from(radians).sin_cos();
-        let horizontal = line_x.abs() * f64::from(extent_x) / f64::from(context.w) > line_y.abs() * f64::from(extent_y) / f64::from(context.h);
-        // An authored eighth turn has an exact unit slope even after radian conversion.
-        // On a rectangle the dominant UV direction can have the smaller texel
-        // component. The window spans the projection along the chosen texel axis.
-        // Each projected extent rounds before the divide that sets the shear slope.
-        let (across, along) = if horizontal { (reach_y, reach_x) } else { (reach_x, reach_y) };
-        let slope = if !stretched && (angle * 8.0).fract() == 0.0 { (line_y * line_x).signum() as f32 } else { across / along };
-        if let Some(image) = box_filter::sheared(&input, along.abs(), horizontal, slope, source_format, context.format) {
+        let (axis, slope) = shear(context, radians, [extent_x, extent_y], [reach_x, reach_y], stretched);
+        if let Some(image) = box_filter::sheared(&input, axis.reach, axis.horizontal, slope, source_format, context.format) {
             return Ok(vec![image]);
         }
     }
@@ -113,6 +98,7 @@ pub fn directional_blur_with(context: &CookContext, dispatch: &mut super::BlurDi
     let (dx, dy) = if stretched { (extent_x * dx, -extent_y * dy) } else { (dx, -dy) };
     let major = dx.abs().max(dy.abs());
     let reach = if stretched { major } else { extent_x * major };
+    const MAX_HALF_SAMPLES: i32 = 512;
     let projected_radius = 0.5 + reach;
     let half_samples = (projected_radius + 0.5).floor().clamp(1.0, MAX_HALF_SAMPLES as f32) as i32;
 
@@ -138,6 +124,52 @@ pub fn directional_blur_with(context: &CookContext, dispatch: &mut super::BlurDi
         }
         pixel
     })])
+}
+
+pub(super) fn gpu_shear(context: &CookContext<'_>) -> Option<(super::BlurAxis, f32)> {
+    let ([extent_x, extent_y], stretched) = extents(context);
+    let angle = context.f("angle");
+    if extent_x == 0.0 || extent_y == 0.0 || (angle * 4.0).fract() == 0.0 || context.tiling_axes() != [true; 2] {
+        return None;
+    }
+
+    let (radians, sine, cosine) = projected_direction(angle)?;
+    let [reach_x, reach_y] = [extent_x * cosine, extent_y * sine];
+    if reach_x.abs().max(reach_y.abs()) <= 1.0 {
+        return None;
+    }
+
+    let (axis, slope) = shear(context, radians, [extent_x, extent_y], [reach_x, reach_y], stretched);
+    let [length, across] = if axis.horizontal { [context.w, context.h] } else { [context.h, context.w] };
+    let uv_slope = slope * (length as f32 / across as f32);
+    (length.is_power_of_two() && across.is_power_of_two() && axis.reach + 0.5 <= length as f32 && uv_slope.is_finite()).then_some((axis, uv_slope))
+}
+
+fn extents(context: &CookContext<'_>) -> ([f32; 2], bool) {
+    const BASE_RESOLUTION: f32 = 256.0;
+    let stretched = context.w != context.h && context.vars.get("$pixelratio").and_then(Value::as_i32) == Some(0);
+    let extent = |side: u32| (context.f("intensity").max(0.0) * side as f32 / BASE_RESOLUTION - 0.5).max(0.0);
+    let extents = if stretched { [context.w, context.h].map(extent) } else { [extent(context.w.min(context.h)); 2] };
+    (extents, stretched)
+}
+
+fn projected_direction(angle: f32) -> Option<(f32, f32, f32)> {
+    let radians = angle * std::f32::consts::TAU;
+    radians.is_finite().then(|| {
+        let sine = projected_sine(radians.abs()) * radians.signum();
+        let cosine = projected_sine(radians.abs() + std::f32::consts::FRAC_PI_2);
+        (radians, sine, cosine)
+    })
+}
+
+fn shear(context: &CookContext<'_>, radians: f32, [extent_x, extent_y]: [f32; 2], [reach_x, reach_y]: [f32; 2], stretched: bool) -> (super::BlurAxis, f32) {
+    // Select the dominant UV direction before reducing to stored texel coordinates
+    let (line_y, line_x) = f64::from(radians).sin_cos();
+    let horizontal = line_x.abs() * f64::from(extent_x) / f64::from(context.w) > line_y.abs() * f64::from(extent_y) / f64::from(context.h);
+    let (across, along) = if horizontal { (reach_y, reach_x) } else { (reach_x, reach_y) };
+    // An authored eighth turn has a unit slope even after radian conversion
+    let slope = if !stretched && (context.f("angle") * 8.0).fract() == 0.0 { (line_y * line_x).signum() as f32 } else { across / along };
+    (super::BlurAxis { reach: along.abs(), horizontal, tile: true }, slope)
 }
 
 /// The filter stores both direction components before deriving sample weights and coordinates.

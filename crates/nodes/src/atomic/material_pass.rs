@@ -8,6 +8,7 @@ pub enum MaterialPass {
     Blend { mode: i32, opacity: f32, alpha: bool, color_blending: i32 },
     Gradient { table: Image },
     Blur { passes: [super::BlurAxis; 2] },
+    ShearedBlur { axis: super::BlurAxis, uv_slope: f32 },
     Levels { table: Vec<f32> },
     Uniform { color: [f32; 4] },
     Normal { intensity: f32, directx: bool, tile: bool, height_alpha: bool },
@@ -51,6 +52,10 @@ impl MaterialPass {
                 let size = input(0)?.size();
                 let passes = super::blur::resolved_passes(context);
                 passes.iter().all(|axis| axis.supports_normalized_window(size[usize::from(!axis.horizontal)])).then_some((Self::Blur { passes }, Kind::Gray))
+            }
+            "directional_blur" if input(0)?.kind() == Kind::Gray => {
+                let (axis, uv_slope) = super::directional_blur::gpu_shear(context)?;
+                Some((Self::ShearedBlur { axis, uv_slope }, Kind::Gray))
             }
             "levels" if matches!(input(0)?, MaterialInput::Device(_)) && input(0)?.kind() == Kind::Gray => {
                 Some((Self::Levels { table: super::levels::gray_table(context) }, Kind::Gray))

@@ -50,6 +50,7 @@ pub(super) struct BlurDevice {
     pub(super) name: String,
     pipeline: wgpu::ComputePipeline,
     pub(super) normalized: wgpu::Buffer,
+    shear_pipeline: Option<wgpu::ComputePipeline>,
     pub(super) warp_pipeline: Option<wgpu::ComputePipeline>,
     pub(super) switch_pipeline: Option<wgpu::ComputePipeline>,
     pub(super) fx_map_pipeline: Option<wgpu::ComputePipeline>,
@@ -97,7 +98,9 @@ impl BlurDevice {
 
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("MaterialCraft blur"),
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("blur.wgsl"), include_str!("normalized.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("blur.wgsl"), include_str!("normalized_address.wgsl"), include_str!("normalized.wgsl")).into(),
+            ),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("MaterialCraft blur"),
@@ -123,6 +126,7 @@ impl BlurDevice {
             layout,
             windows: BlurWindows::default(),
             normalized,
+            shear_pipeline: None,
             warp_pipeline: None,
             switch_pipeline: None,
             fx_map_pipeline: None,
@@ -211,6 +215,28 @@ impl BlurDevice {
         self.submit_source(size, Kind::Gray, BlurSource::Resident(source), passes, maximum, cancelled)
     }
 
+    pub(super) fn submit_sheared(
+        &mut self,
+        size: [u32; 2],
+        source: &wgpu::Buffer,
+        axis: BlurAxis,
+        uv_slope: f32,
+        maximum: u32,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<BlurSubmission> {
+        self.submit_source(size, Kind::Gray, BlurSource::Sheared { buffer: source, uv_slope }, &[axis], maximum, cancelled)
+    }
+
+    pub(super) fn blur_sizes(&self, [width, height]: [u32; 2], kind: Kind, passes: &[BlurAxis]) -> Option<(u64, u64)> {
+        let bytes = u64::from(width) * u64::from(height) * kind.channels() as u64 * size_of::<f32>() as u64;
+        let deepest = passes.iter().map(|axis| reduction_levels(*axis, [width, height])).max()?;
+        let pyramid_bytes = bytes * 2 - (bytes >> deepest);
+        let limits = self.opened.device.limits();
+        (pyramid_bytes <= limits.max_storage_buffer_binding_size.min(limits.max_buffer_size)
+            && width.max(height).div_ceil(WORKGROUP_SIDE) <= limits.max_compute_workgroups_per_dimension)
+            .then_some((bytes, pyramid_bytes))
+    }
+
     fn submit_source(
         &mut self,
         [width, height]: [u32; 2],
@@ -224,28 +250,19 @@ impl BlurDevice {
             return None;
         }
 
-        let bytes = u64::from(width) * u64::from(height) * kind.channels() as u64 * size_of::<f32>() as u64;
+        let (bytes, pyramid_bytes) = self.blur_sizes([width, height], kind, passes)?;
         let limits = self.opened.device.limits();
-        let max_level = |axis: &BlurAxis| {
-            let length = if axis.horizontal { width } else { height };
-            (((axis.reach + 0.5) * 2.0).ceil() as u32).min(length).ilog2()
-        };
-        let deepest = passes.iter().map(max_level).max()?;
-        let pyramid_bytes = bytes * 2 - (bytes >> deepest);
-        if pyramid_bytes > limits.max_storage_buffer_binding_size
-            || pyramid_bytes > limits.max_buffer_size
-            || width.max(height).div_ceil(WORKGROUP_SIDE) > limits.max_compute_workgroups_per_dimension
-        {
-            return None;
-        }
-
         let device = &self.opened.device;
         let buffer = |label, size, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
         use wgpu::BufferUsages as Usage;
         let pyramid = buffer("Blur pyramid", pyramid_bytes, Usage::STORAGE | Usage::COPY_DST);
         let output = buffer("Blur output", bytes, Usage::STORAGE | Usage::COPY_SRC);
         let timestamps_fit = bytes + 2 * wgpu::QUERY_SIZE as u64 <= limits.max_buffer_size;
-        let download = !matches!(source, BlurSource::Resident(_));
+        let uv_slope = match source {
+            BlurSource::Sheared { uv_slope, .. } => Some(uv_slope),
+            _ => None,
+        };
+        let download = !matches!(source, BlurSource::Resident(_) | BlurSource::Sheared { .. });
         let queries = (download && timestamps_fit && device.features().contains(wgpu::Features::TIMESTAMP_QUERY))
             .then(|| device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("Blur pass timestamps"), ty: wgpu::QueryType::Timestamp, count: 2 }));
         let timestamp_bytes = if queries.is_some() { 2 * wgpu::QUERY_SIZE as u64 } else { 0 };
@@ -256,6 +273,22 @@ impl BlurDevice {
         let mut dispatches = 0;
         match source {
             BlurSource::Device(previous) | BlurSource::Resident(previous) => encoder.copy_buffer_to_buffer(previous, 0, &pyramid, 0, bytes),
+            BlurSource::Sheared { buffer, uv_slope } => {
+                Self::encode_shear(
+                    &mut self.shear_pipeline,
+                    device,
+                    &self.normalized,
+                    &mut encoder,
+                    [width, height],
+                    passes.first()?.horizontal,
+                    uv_slope,
+                    maximum,
+                    buffer,
+                    &pyramid,
+                    true,
+                )?;
+                dispatches += 1;
+            }
             BlurSource::Host(image) => {
                 let mut staging = self.opened.queue.write_buffer_with(&pyramid, 0, wgpu::BufferSize::new(bytes)?)?;
                 let mut offset = 0;
@@ -277,11 +310,11 @@ impl BlurDevice {
                 encoder.copy_buffer_to_buffer(&output, 0, &pyramid, 0, bytes);
             }
             let length = if axis.horizontal { width } else { height };
-            let (windows, uploaded) = self.windows.get(device, *axis, length)?;
+            let (windows, uploaded) = self.windows.get(device, *axis, length, uv_slope)?;
             window_uploads += u32::from(uploaded);
 
             // Separate dispatches publish each mip before the next reads it
-            for level in (1..=max_level(axis)).chain(std::iter::once(0)) {
+            for level in (1..=reduction_levels(*axis, [width, height])).chain(std::iter::once(0)) {
                 let settings = [
                     width,
                     height,
@@ -291,6 +324,10 @@ impl BlurDevice {
                     u32::from(level != 0),
                     maximum,
                     (0.5 / (0.5 + axis.reach)).to_bits(),
+                    u32::from(uv_slope.is_some()),
+                    0,
+                    0,
+                    0,
                 ];
                 let uniform = super::initialized_buffer(device, "Blur pass", Usage::UNIFORM, bytemuck::cast_slice(&settings))?;
                 let buffers = [&uniform, &pyramid, &output, &windows, &self.normalized];
@@ -315,6 +352,26 @@ impl BlurDevice {
             }
         }
 
+        let output = if let Some(slope) = uv_slope {
+            let final_plane = buffer("Directional blur output", bytes, Usage::STORAGE | Usage::COPY_SRC);
+            Self::encode_shear(
+                &mut self.shear_pipeline,
+                device,
+                &self.normalized,
+                &mut encoder,
+                [width, height],
+                passes.first()?.horizontal,
+                slope,
+                maximum,
+                &output,
+                &final_plane,
+                false,
+            )?;
+            dispatches += 1;
+            final_plane
+        } else {
+            output
+        };
         if let Some(readback) = &readback {
             encoder.copy_buffer_to_buffer(&output, 0, readback, 0, bytes);
             if let Some(queries) = &queries {
@@ -340,10 +397,60 @@ impl BlurDevice {
             window_uploads,
         })
     }
+    fn encode_shear(
+        pipeline: &mut Option<wgpu::ComputePipeline>,
+        device: &wgpu::Device,
+        normalized: &wgpu::Buffer,
+        encoder: &mut wgpu::CommandEncoder,
+        size: [u32; 2],
+        horizontal: bool,
+        uv_slope: f32,
+        maximum: u32,
+        source: &wgpu::Buffer,
+        output: &wgpu::Buffer,
+        forward: bool,
+    ) -> Option<()> {
+        let pipeline = pipeline.get_or_insert_with(|| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Directional blur shear"),
+                source: wgpu::ShaderSource::Wgsl(
+                    concat!(include_str!("blur_shear.wgsl"), include_str!("normalized_address.wgsl"), include_str!("normalized.wgsl")).into(),
+                ),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Directional blur shear"),
+                layout: None,
+                module: &module,
+                entry_point: Some("shear"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        let slope = if forward { uv_slope } else { -uv_slope };
+        let settings = [size[0], size[1], u32::from(horizontal), u32::from(forward), slope.to_bits(), maximum, 0, 0];
+        let uniform = super::initialized_buffer(device, "Directional blur shear settings", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&settings))?;
+        let buffers = [&uniform, source, output, normalized];
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Directional blur shear"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &std::array::from_fn::<_, 4, _>(|index| wgpu::BindGroupEntry { binding: index as u32, resource: buffers[index].as_entire_binding() }),
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Directional blur shear"), timestamp_writes: None });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.dispatch_workgroups(size[0].div_ceil(WORKGROUP_SIDE), size[1].div_ceil(WORKGROUP_SIDE), 1);
+        Some(())
+    }
+}
+
+fn reduction_levels(axis: BlurAxis, size: [u32; 2]) -> u32 {
+    let length = size[usize::from(!axis.horizontal)];
+    (((axis.reach + 0.5) * 2.0).ceil() as u32).min(length).ilog2()
 }
 
 enum BlurSource<'a> {
     Host(&'a Image),
     Device(&'a wgpu::Buffer),
     Resident(&'a wgpu::Buffer),
+    Sheared { buffer: &'a wgpu::Buffer, uv_slope: f32 },
 }
