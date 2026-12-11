@@ -220,6 +220,7 @@ impl MaterialCraftApp {
         if let Some(display) = &cc.wgpu_render_state
             && let Some(health) = app.view3d.attach_gpu(display)
         {
+            app.view2d.attach_gpu(display, health.clone());
             let (device, queue, info) = (display.device.clone(), display.queue.clone(), display.adapter.get_info());
             app.session.install_blur_factory(move || materialcraft_render::presentation_executor(device.clone(), queue.clone(), info.clone(), health.clone()));
         }

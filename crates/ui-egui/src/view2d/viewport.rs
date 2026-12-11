@@ -23,6 +23,7 @@ use serde_json::json;
 
 use super::image_source::{Backdrop, ImageSource};
 use super::shown::Shown;
+use super::shown_image::ShownImage;
 use crate::MaterialCraftApp;
 use crate::data_colors::ViewportInk;
 use crate::i18n::tr;
@@ -62,15 +63,17 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
     let pixels = display_source(app, shown, revision);
     let premultiplied = app.view2d.shown_premultiplied;
     let all_channels = !shown.image.is_gray() && settings.channel == "rgba";
-    let original_size = [shown.image.width(), shown.image.height()];
+    let original_size = shown.image.size();
     // When a small source covers the viewport, drawing its integer enlargement directly avoids uploading duplicated texels
-    let compact = app.view2d.viewport_side.is_some_and(|screen| original_size[0].max(original_size[1]) < screen && size[0].max(size[1]) > screen)
+    // A device picture is one texture that the display stretches over the shown extent, so it needs no remap
+    let compact = pixels.is_some()
+        && app.view2d.viewport_side.is_some_and(|screen| original_size[0].max(original_size[1]) < screen && size[0].max(size[1]) > screen)
         && (0..2).all(|axis| size[axis].is_multiple_of(original_size[axis]))
         && (!all_channels || settings.checkerboard || settings.background.is_none());
     let raster_size = if compact { original_size } else { size };
     let background = if all_channels && !settings.checkerboard { background(app) } else { None };
     let backdrop = if all_channels && !settings.checkerboard { Backdrop::Black(background.as_deref()) } else { Backdrop::Clear };
-    let source = ImageSource::new(original_size, &pixels, premultiplied, backdrop, revision).resized(raster_size);
+    let host_source = pixels.as_deref().map(|pixels| ImageSource::new(original_size, pixels, premultiplied, backdrop, revision).resized(raster_size));
     let edges = settings.uv.then(|| super::uv_overlay::edges(app));
     let sampler_mark = settings.sampler.filter(|_| settings.information);
 
@@ -91,6 +94,10 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
     let sampling = settings.information;
     let mut sampler = SamplerTool { size, tiled: settings.tiled, picked: None, hover: None };
     app.view2d.hand.options = navigation;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut device = device_picture(app.view2d.gpu.as_mut(), shown, &settings, all_channels, background.as_deref());
+    #[cfg(target_arch = "wasm32")]
+    let mut device: Option<()> = None;
     let hand = &mut app.view2d.hand;
     let mut hosted: Option<ToolHostResponse> = None;
 
@@ -98,11 +105,17 @@ pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: Option<&Shown
         ui,
         |ui, body| {
             // The host runs only in the real run of the body, so a pass's press and drags reach the tool once.
-            if let Some(pass) = tool_pass(&body.env) {
+            let pass = tool_pass(&body.env);
+            let measuring = pass.is_none();
+            if let Some(pass) = pass {
                 let tool: &mut dyn CanvasTool = if sampling { &mut sampler } else { &mut *hand };
                 hosted = Some(ToolHost::new().run(ui, &pass, tool));
             }
-            let mut display = RasterDisplay::new(tr("Image"), &source).picture();
+            let display = match &host_source {
+                Some(source) => RasterDisplay::new(tr("Image"), source),
+                None => device_display(&mut device, size, ppp, measuring),
+            };
+            let mut display = display.picture();
             if all_channels && settings.checkerboard {
                 display = display.checkerboard(Checker::new().size(CHECKER_SIDE).colors(DataColor::new(CHECKER_LIGHT), DataColor::new(CHECKER_DARK)));
             }
@@ -174,6 +187,13 @@ fn empty(app: &mut MaterialCraftApp, ui: &mut Ui) {
 fn release(app: &mut MaterialCraftApp) {
     let state = &mut app.view2d;
     state.shown = None;
+    state.device_shown = None;
+    state.probe.clear();
+    state.readouts = [None; 2];
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(gpu) = &mut state.gpu {
+        gpu.release();
+    }
     state.shown_premultiplied = false;
     state.shown_revision = None;
     state.provisional_size = None;
@@ -210,22 +230,86 @@ pub(super) fn revision(shown: &Shown, view: &View2d) -> Revision {
     Revision::new(hasher.finish())
 }
 
-/// Keep the cooked RGBA source at its native dimensions through provisional resizes
-fn display_source(app: &mut MaterialCraftApp, shown: &Shown, revision: Revision) -> Arc<Vec<u8>> {
+/// Keep the cooked RGBA source at its native dimensions through provisional resizes. A device image keeps no host
+/// pixels: the window draws it on the device, and `None` says so
+fn display_source(app: &mut MaterialCraftApp, shown: &Shown, revision: Revision) -> Option<Arc<Vec<u8>>> {
     let state = &mut app.view2d;
-    let source_size = [shown.image.width(), shown.image.height()];
+    let source_size = shown.image.size();
     state.provisional_size = (source_size != shown.size).then_some(shown.size);
+    let host = match &shown.image {
+        ShownImage::Host(image) => image,
+        ShownImage::Device(image) => {
+            if state.shown_revision != Some(revision) || state.device_shown.is_none() {
+                state.shown = None;
+                state.device_shown = Some((Arc::clone(image), app.session.view2d.clone()));
+                state.shown_premultiplied = app.session.view2d.premultiplied;
+                state.shown_revision = Some(revision);
+            }
+            return None;
+        }
+    };
     if state.shown_revision == Some(revision)
         && let Some((_, _, pixels)) = &state.shown
     {
-        return Arc::clone(pixels);
+        return Some(Arc::clone(pixels));
     }
 
-    let pixels = Arc::new(super::display::display_pixels(&shown.image, &app.session.view2d));
+    let pixels = Arc::new(super::display::display_pixels(host, &app.session.view2d));
     state.shown = Some((source_size[0], source_size[1], Arc::clone(&pixels)));
+    state.device_shown = None;
     state.shown_premultiplied = app.session.view2d.premultiplied;
     state.shown_revision = Some(revision);
-    pixels
+    // The device's picture of an earlier image is not shown any more
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(gpu) = state.gpu.as_mut().filter(|gpu| gpu.holds_picture()) {
+        gpu.release();
+    }
+    Some(pixels)
+}
+
+/// The device picture of a device image, with the display settings the host path applies to its pixels
+#[cfg(not(target_arch = "wasm32"))]
+fn device_picture<'a>(
+    gpu: Option<&'a mut super::device_display::DeviceDisplay>,
+    shown: &Shown,
+    settings: &View2d,
+    all_channels: bool,
+    background: Option<&'a Image>,
+) -> Option<super::device_picture::DevicePicture<'a>> {
+    let ShownImage::Device(image) = &shown.image else { return None };
+    let gpu = gpu?;
+    let black_backdrop = all_channels && !settings.checkerboard;
+    let settings = materialcraft_render::image_display::DisplaySettings {
+        channel: super::display::isolated_channel(&settings.channel).map(|channel| channel as u32),
+        srgb: settings.srgb,
+        premultiplied: settings.premultiplied,
+        black_backdrop,
+        factor: 1,
+    };
+    Some(super::device_picture::DevicePicture { gpu, image: Arc::clone(image), settings, background: background.filter(|_| black_backdrop) })
+}
+
+/// The raster display of a device picture, which the window's device draws at the size the display lays it out at.
+/// A measuring run of the canvas body keeps the held texture, so the device draws once per pass
+#[cfg(not(target_arch = "wasm32"))]
+fn device_display<'a>(
+    device: &'a mut Option<super::device_picture::DevicePicture<'_>>,
+    size: [u32; 2],
+    pixels_per_point: f32,
+    measuring: bool,
+) -> RasterDisplay<'a> {
+    let pixels = PixelSize::new(size[0], size[1]);
+    match device {
+        Some(device) if measuring => RasterDisplay::provided(tr("Image"), pixels, move |_| device.gpu.held()),
+        Some(device) => RasterDisplay::provided(tr("Image"), pixels, move |laid_out| device.texture(laid_out, pixels_per_point)),
+        None => RasterDisplay::provided(tr("Image"), pixels, |_| None),
+    }
+}
+
+/// The browser shows every image from the host
+#[cfg(target_arch = "wasm32")]
+fn device_display<'a>(_: &'a mut Option<()>, size: [u32; 2], _: f32, _: bool) -> RasterDisplay<'a> {
+    RasterDisplay::provided(tr("Image"), PixelSize::new(size[0], size[1]), |_| None)
 }
 
 /// The view of `image` through the saved camera in `area`, with the physical size's proportions
@@ -344,11 +428,11 @@ fn sampler_mark(painter: &ContentPainterCx<'_>, center: Pos2) {
 /// any image. It senses nothing, so every press stays the canvas's.
 fn size_line(ui: &mut Ui, rect: Rect, shown: &Shown, held: Option<&str>) {
     let kind = if shown.image.is_gray() { tr("Grayscale") } else { "RGBA" };
+    let [image_width, image_height] = shown.image.size();
     let [width, height] = shown.size;
     let mut line = format!("{width} x {height} ({kind}, {}bpc)", shown.bits);
     if let Some([width, height]) = shown.refining_to {
         line.push_str(" · ");
-        let (image_width, image_height) = (shown.image.width(), shown.image.height());
         if let Some(status) = held {
             line.push_str(status);
         } else if shown.draft {
@@ -444,12 +528,13 @@ mod tests {
     fn enlarging_a_two_pixel_preview_to_8k_keeps_only_its_source_allocation() {
         let mut app = MaterialCraftApp::headless(materialcraft_engine::new_session(), crate::UiState::default());
         let image = Image::filled(2, 2, materialcraft_engine::image::Kind::Color, [0.5; 4]);
-        let mut shown = Shown { node: NodeId(0), image, size: [2; 2], key: 1, levels: None, bits: "32", refining_to: None, draft: false };
+        let mut shown =
+            Shown { node: NodeId(0), image: ShownImage::Host(image), size: [2; 2], key: 1, levels: None, bits: "32", refining_to: None, draft: false };
         let revision = revision(&shown, &app.session.view2d);
-        let original = display_source(&mut app, &shown, revision);
+        let original = display_source(&mut app, &shown, revision).unwrap();
 
         shown.size = [8192; 2];
-        let enlarged = display_source(&mut app, &shown, revision);
+        let enlarged = display_source(&mut app, &shown, revision).unwrap();
         assert!(Arc::ptr_eq(&original, &enlarged));
         assert_eq!(app.view2d.provisional_size, Some(shown.size));
         assert_eq!(enlarged.len(), 2 * 2 * 4);
@@ -462,7 +547,16 @@ mod tests {
 
         for index in 0..8u64 {
             let image = Image::filled(2048, 64, materialcraft_engine::image::Kind::Color, [index as f32 / 8.0; 4]);
-            let shown = Shown { node: NodeId(0), image, size: [2048, 64], key: index + 1, levels: None, bits: "32", refining_to: None, draft: false };
+            let shown = Shown {
+                node: NodeId(0),
+                image: ShownImage::Host(image),
+                size: [2048, 64],
+                key: index + 1,
+                levels: None,
+                bits: "32",
+                refining_to: None,
+                draft: false,
+            };
             let revision = revision(&shown, &app.session.view2d);
             display_source(&mut app, &shown, revision);
             let retained = app.view2d.shown.as_ref().map_or(0, |(_, _, pixels)| pixels.capacity());

@@ -21,7 +21,7 @@ use crate::i18n::{tr, trf};
 /// `weight` is the panel's share of the row it fills; the caller (views-w4) passes it and adds no container.
 pub(super) fn show(app: &mut MaterialCraftApp, ui: &mut Ui, shown: &Shown, weight: f32) {
     let channel = if shown.image.is_gray() { HistogramChannel::Luminance } else { app.session.view2d.histogram_channel };
-    let histogram = counted(app, shown, channel);
+    let histogram = counted(app, ui.ctx(), shown, channel);
     let bits = if app.session.view2d.histogram_bits == 0 { shown.histogram_bits() } else { app.session.view2d.histogram_bits };
     let sqrt = app.session.view2d.histogram_sqrt;
     let selection = app.session.view2d.histogram_selection;
@@ -99,13 +99,18 @@ fn fraction(level: f32) -> f32 {
     level / (BINS - 1) as f32
 }
 
-/// The histogram of the shown image, counted once per image and channel
-fn counted(app: &mut MaterialCraftApp, shown: &Shown, channel: HistogramChannel) -> Histogram {
+/// The histogram of the shown image, counted once per image and channel. A device image counts once its host pixels
+/// arrive, read back in the background while the panel is open; until then the plot is empty
+fn counted(app: &mut MaterialCraftApp, ctx: &egui::Context, shown: &Shown, channel: HistogramChannel) -> Histogram {
     let key = shown.key ^ (channel as u64 + 1).wrapping_mul(0x5851_f42d_4c95_7f2d);
     match &app.view2d.histogram {
         Some((cached, histogram)) if *cached == key => histogram.clone(),
         _ => {
-            let histogram = Histogram::of(&shown.image, channel);
+            let Some(image) = shown.image.host_or_request(ctx) else {
+                let series = if channel == HistogramChannel::Rgb { 3 } else { 1 };
+                return Histogram { series: vec![[0; BINS]; series], pixels: 0, used: [0.0, 0.0] };
+            };
+            let histogram = Histogram::of(image, channel);
             app.view2d.histogram = Some((key, histogram.clone()));
             histogram
         }
