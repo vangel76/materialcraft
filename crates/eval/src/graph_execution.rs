@@ -167,6 +167,9 @@ fn input_image<'a>(graph: &Graph, node: &Node, options: &'a Options<'_>, preview
     }
 
     let identifier = crate::identifier(node);
+    if options.device_inputs.contains_key(&identifier) {
+        return None;
+    }
     if let Some(image) = options.inputs.get(&identifier) {
         return Some(image);
     }

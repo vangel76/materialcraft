@@ -137,6 +137,43 @@ fn desktop_material_output_keeps_the_device_plane_when_headless_uses_the_same_ca
 }
 
 #[test]
+fn graph_instances_preserve_a_matching_device_input_and_its_cache_key() {
+    let (mut parent, instance) = super::instancing("Material", "Nested");
+    let source = parent.add_node("uniform", [0.0; 2]);
+    parent.node_mut(source).unwrap().params.insert("color_mode".into(), Value::Bool(false));
+    parent.connect(source, "output", instance, "field").unwrap();
+    let mut child = Graph::new("Nested");
+    child.size = parent.size;
+    let input = child.add_node("input_grayscale", [0.0; 2]);
+    child.node_mut(input).unwrap().params.insert("identifier".into(), Value::Text("field".into()));
+    let output = child.add_node("output", [0.0; 2]);
+    child.connect(input, "output", output, "input").unwrap();
+    let mut package = Package::new("Material");
+    package.graphs.extend([parent, child]);
+
+    let mut options = Options::new(&|_| None);
+    options.blur_executor = Some(&TestExecutor { functions: false });
+    options.keep_device_outputs = true;
+    let cache = Mutex::new(Cache::default());
+    let mut previous = None;
+
+    for value in [0.23, 0.75] {
+        package.graphs[0].node_mut(source).unwrap().params.insert("color".into(), Value::Float4([value; 4]));
+        let result = cook(&package, 0, &options, &cache);
+        assert!(result.nodes[&instance].error.is_none(), "{:?}", result.nodes[&instance].error);
+        let NodeOutput::Device(producer) = &result.nodes[&source].outputs[0] else { panic!("source was not on the device") };
+        let NodeOutput::Device(consumer) = &result.nodes[&instance].outputs[0] else { panic!("instance materialized a compatible device image") };
+        assert!(Arc::ptr_eq(producer, consumer));
+        assert!(producer.ready_host().is_none());
+        assert_eq!(result.gpu_work.readback_bytes, 0);
+        if let Some(previous) = previous {
+            assert_ne!(previous, result.nodes[&instance].key);
+        }
+        previous = Some(result.nodes[&instance].key);
+    }
+}
+
+#[test]
 fn value_processor_reads_only_texels_reached_by_its_function() {
     let mut graph = Graph::new("Material");
     graph.size = [7; 2];

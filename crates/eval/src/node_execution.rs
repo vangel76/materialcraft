@@ -130,7 +130,7 @@ pub(crate) async fn cook_node<'a>(
             if node.def == "fx_map"
                 && let Some(level) = base_level_only.get_mut(incoming.len())
             {
-                *level = wired.map_or(matches!(output, Some(NodeOutput::BaseLevel(_))), |(_, _, base_level)| base_level);
+                *level = wired.as_ref().map_or(matches!(output, Some(NodeOutput::BaseLevel(_))), |input| input.base_level);
                 if port.id == "background" {
                     background_source = if wired.is_some() {
                         connection.and_then(|edge| prepared.index.node(edge.from)).and_then(|bridge| options.input_bases.get(&identifier(bridge))).copied()
@@ -140,9 +140,9 @@ pub(crate) async fn cook_node<'a>(
                 }
             }
             let stored = source.and_then(|(output, _, base)| output.material_input(base.format));
-            let image = wired.map(|(image, format, _)| (MaterialInput::Host(image), format)).or(stored);
+            let image = wired.as_ref().map(|input| (input.image, input.format)).or(stored);
             sources.push(image.map(|(input, _)| input));
-            image_outputs.push(output);
+            image_outputs.push(wired.as_ref().and_then(|input| input.device_output).or(output));
             input_formats.push(image.map_or(OutputFormat::F32, |(_, format)| format));
         }
 
@@ -254,6 +254,19 @@ pub(crate) async fn cook_node<'a>(
 
     let tile = base.tiling[0] && base.tiling[1];
 
+    let input_name = identifier(node);
+    let device_input = match node.def.as_str() {
+        "input_color" | "input_grayscale" if !node.disabled => options.device_inputs.get(&input_name).and_then(|(output, key)| {
+            let NodeOutput::Device(image) = output else { return None };
+            let format = *options.input_formats.get(&input_name)?;
+            Some((image, *key, format))
+        }),
+        _ => None,
+    };
+    let direct_device_input = device_input.filter(|(image, _, format)| {
+        let kind = if node.def == "input_grayscale" { Kind::Gray } else { Kind::Color };
+        image.kind == kind && image.size == [w, h] && *format == base.format
+    });
     // Reuse the graph's decoded input while retaining its storage and binding metadata.
     let input_image = input_image.map(|image| {
         let name = identifier(node);
@@ -273,6 +286,14 @@ pub(crate) async fn cook_node<'a>(
         };
         (image.clone(), None, bitmap, false)
     });
+    let input_image = if direct_device_input.is_none()
+        && let Some((image, _, format)) = device_input
+    {
+        let Some(host) = materialize(image, options) else { return fail("material input could not be read".into(), 0) };
+        Some((host.clone(), Some(format), None, false))
+    } else {
+        input_image
+    };
     let wired = options.depth != 0 && input_image.as_ref().is_some_and(|(_, upstream, _, _)| upstream.is_some());
     let resource_hash = match parameters.get(crate::cache_key::resource_parameter(node)) {
         Some(Value::Text(name)) => package.resource(name).map_or(0, |r| r.bytes.content_hash()),
@@ -321,6 +342,7 @@ pub(crate) async fn cook_node<'a>(
         // Child outputs can exceed the instance size, so their cap is independent of w/h.
         (node.def == "graph_instance").then(|| (options.max_size, serde_json::to_string(&options.environment).unwrap_or_default())),
         (node.def == "output").then_some(keep_device_output),
+        device_input.map(|(_, key, format)| (key, format, direct_device_input.is_some())),
         input_image.as_ref().map(|(image, upstream, bitmap, base_level)| (image_key(image, cache), upstream, bitmap, wired, base_level)),
         (variable_key(node, &parameters, &bindings), &instance_literals),
     ));
@@ -560,7 +582,7 @@ pub(crate) async fn cook_node<'a>(
     } else {
         None
     };
-    let image_sources = if value.is_some() { &[][..] } else { &sources };
+    let image_sources = if value.is_some() || node.def == "graph_instance" { &[][..] } else { &sources };
     let pattern_background = match incoming.first() {
         Some(Some((NodeOutput::Device(image), _)))
             if node.def == "fx_map"
@@ -607,6 +629,8 @@ pub(crate) async fn cook_node<'a>(
             || matches!(output, NodeOutput::BaseLevel(stored) | NodeOutput::BoundBitmap { stored, .. } if (stored.width(), stored.height()) == (w, h)))
     {
         Ok(vec![(*output).clone()])
+    } else if let Some((source, _, _)) = direct_device_input {
+        Ok(vec![NodeOutput::Device(Arc::clone(source))])
     } else if let Some((image, upstream, bitmap, inherited_base_level)) = input_image {
         let kind = if node.def == "input_grayscale" { Kind::Gray } else { Kind::Color };
         let format = upstream.unwrap_or(OutputFormat::F32);
@@ -874,14 +898,33 @@ fn record_readback(bytes: u64, options: &Options<'_>) {
     }
 }
 
+struct WiredInput<'a> {
+    image: MaterialInput<'a>,
+    format: OutputFormat,
+    base_level: bool,
+    device_output: Option<&'a NodeOutput>,
+}
+
 // Image reads inside an instance retain the caller texture's dimensions, depth and available mip levels.
-fn wired_texture<'a>(options: &'a Options<'_>, bridge: &Node) -> Option<(&'a Image, OutputFormat, bool)> {
+fn wired_texture<'a>(options: &'a Options<'_>, bridge: &Node) -> Option<WiredInput<'a>> {
     let kind = match bridge.def.as_str() {
         "input_color" => Kind::Color,
         "input_grayscale" => Kind::Gray,
         _ => return None,
     };
+    if bridge.disabled {
+        return None;
+    }
     let name = identifier(bridge);
+    let format = *options.input_formats.get(&name)?;
+    if let Some((output @ NodeOutput::Device(image), _)) = options.device_inputs.get(&name) {
+        return (image.kind == kind).then_some(WiredInput { image: MaterialInput::Device(image), format, base_level: false, device_output: Some(output) });
+    }
     let image = options.inputs.get(&name)?;
-    (!bridge.disabled && image.kind() == kind).then_some((image, *options.input_formats.get(&name)?, options.base_level_inputs.contains(&name)))
+    (image.kind() == kind).then_some(WiredInput {
+        image: MaterialInput::Host(image),
+        format,
+        base_level: options.base_level_inputs.contains(&name),
+        device_output: None,
+    })
 }
