@@ -575,6 +575,68 @@ fn oblique_directional_blur_keeps_its_normalized_result_on_device() {
 
 #[test]
 #[ignore = "requires an admitted compute adapter"]
+fn pixel_filters_keep_normalized_color_and_grayscale_on_device() {
+    use materialcraft_core::Value;
+
+    let executor = NativeFilters::new(true, None);
+    let [width, height] = [64, 32];
+    let code = |n: u32| (n % 65536) as f32 / 65535.0;
+    let gray = Image::gray(width, height, |x, y| code(x * 127 + y * 889)).with_integer_sampling(true);
+    let color = Image::generate(width, height, Kind::Color, |x, y| {
+        let v = x * 271 + y * 1189;
+        if x % 4 == 0 { [code(v), code(v + 1), code(v + 2), code(v + 77)] } else { [code(v), code(2 * v), code(4 * v), code(15 * v)] }
+    })
+    .with_integer_sampling(true);
+    let vars = BTreeMap::from([("$tiling".into(), Value::Int(1))]);
+    for (name, settings, images) in [
+        ("levels", BTreeMap::from([("in_mid".into(), Value::Float4([0.6, 0.3, 0.7, 0.45]))]), [Some(color.clone()), None]),
+        ("levels", BTreeMap::from([("out_low".into(), Value::Float(0.13))]), [Some(gray.clone()), None]),
+        (
+            "grayscale_conversion",
+            BTreeMap::from([("flatten_alpha".into(), Value::Bool(true)), ("matte".into(), Value::Float(0.41))]),
+            [Some(color.clone()), None],
+        ),
+        (
+            "channels_shuffle",
+            BTreeMap::from([("alpha".into(), Value::Enum(3)), ("green".into(), Value::Enum(5)), ("blue".into(), Value::Enum(6))]),
+            [Some(gray.clone()), Some(color.clone())],
+        ),
+        ("sharpen", BTreeMap::from([("intensity".into(), Value::Float(0.6))]), [Some(color.clone()), None]),
+        ("sharpen", BTreeMap::new(), [Some(gray.clone()), None]),
+        (
+            "hsl",
+            BTreeMap::from([("hue".into(), Value::Float(0.35)), ("saturation".into(), Value::Float(0.59)), ("lightness".into(), Value::Float(0.63))]),
+            [Some(color.clone()), None],
+        ),
+    ] {
+        let definition = find(name).unwrap();
+        let params = resolve_params(definition, &settings);
+        let context = CookContext {
+            w: width,
+            h: height,
+            seed: 0,
+            format: OutputFormat::U16,
+            tile: false,
+            inputs: &images,
+            input_formats: &[OutputFormat::U16; 2],
+            params: &params,
+            vars: &vars,
+            resource: &|_| None,
+        };
+        let resident = images.each_ref().map(|slot| slot.as_ref().map(MaterialInput::Host));
+        let (pass, kind) = MaterialPass::prepare(name, &context, &resident).expect("a normalized same-size image must have a GPU pass");
+        let (plane, execution) = executor.material_pass(&pass, &resident, [width, height], kind, context.format, None).unwrap();
+        assert_eq!((execution.dispatches, execution.readback_bytes), (1, 0));
+        let expected = output_precision::apply((definition.cook)(&context).unwrap().remove(0), context.format);
+        let actual = plane.download().unwrap();
+        assert_eq!(actual.kind(), expected.kind());
+        let delta = actual.data().iter().zip(expected.data()).map(|(&actual, &expected)| (actual - expected).abs()).fold(0.0, f32::max);
+        assert!(delta <= 1.01 / 65535.0, "{name} {kind:?} exceeds one U16 level: {delta}");
+    }
+}
+
+#[test]
+#[ignore = "requires an admitted compute adapter"]
 fn material_filters_keep_normalized_intermediates_on_the_device() {
     use materialcraft_core::Value;
     use materialcraft_nodes::atomic::MaterialImage;

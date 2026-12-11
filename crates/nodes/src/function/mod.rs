@@ -74,6 +74,7 @@ pub(crate) use processor::pixel_processor;
 pub use processor::{pixel_processor_with_dependencies, pixel_processor_with_executor};
 pub use program::{Program, ValueImageSampler};
 pub(crate) use reciprocal::divide as pixel_divide;
+pub use reciprocal::gpu_coefficients as gpu_reciprocal_coefficients;
 pub use resolve_instances::{InstanceResolver, resolve_instances};
 pub(crate) use square_root::evaluate as pixel_sqrt;
 pub use system_variable::SystemVariable;

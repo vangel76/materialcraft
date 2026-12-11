@@ -10,6 +10,10 @@ pub enum MaterialPass {
     Blur { passes: [super::BlurAxis; 2] },
     ShearedBlur { axis: super::BlurAxis, uv_slope: f32 },
     Levels { table: Vec<f32> },
+    Grayscale { weights: [f32; 4], flatten: bool, matte: f32 },
+    Shuffle { selectors: [u32; 4] },
+    Sharpen { weights: [f32; 3], tile: [bool; 2] },
+    Hsl { shifts: [f32; 3] },
     Uniform { color: [f32; 4] },
     Normal { intensity: f32, directx: bool, tile: bool, height_alpha: bool },
 }
@@ -57,8 +61,37 @@ impl MaterialPass {
                 let (axis, uv_slope) = super::directional_blur::gpu_shear(context)?;
                 Some((Self::ShearedBlur { axis, uv_slope }, Kind::Gray))
             }
-            "levels" if matches!(input(0)?, MaterialInput::Device(_)) && input(0)?.kind() == Kind::Gray => {
-                Some((Self::Levels { table: super::levels::gray_table(context) }, Kind::Gray))
+            "levels" => {
+                let source = input(0)?;
+                if let MaterialInput::Host(image) = source {
+                    if !image.integer_sampling() || !image.is_portable_unorm() {
+                        return None;
+                    }
+                    // Integer sampling also tags intermediate images with fractional stored values
+                    let mut canonical = true;
+                    image.visit_float_samples(|samples| {
+                        canonical &= samples.iter().all(|&value| ((value * 65535.0).round() / 65535.0).to_bits() == value.to_bits());
+                    });
+                    if !canonical {
+                        return None;
+                    }
+                }
+                let kind = source.kind();
+                Some((Self::Levels { table: super::levels::table(context, kind) }, kind))
+            }
+            "grayscale_conversion" if input(0).is_some() => {
+                let (weights, flatten, matte) = super::grayscale_conversion::controls(context);
+                weights.into_iter().chain([matte]).all(f32::is_finite).then_some((Self::Grayscale { weights, flatten, matte }, Kind::Gray))
+            }
+            "channels_shuffle" => Some((Self::Shuffle { selectors: super::channels_shuffle::selectors(context) }, Kind::Color)),
+            "sharpen" => {
+                let weights = super::sharpen::weights(context);
+                let kind = input(0)?.kind();
+                weights.into_iter().all(f32::is_finite).then_some((Self::Sharpen { weights, tile: context.tiling_axes() }, kind))
+            }
+            "hsl" if input(0).is_some() => {
+                let shifts = super::hsl::shifts(context);
+                shifts.into_iter().all(f32::is_finite).then_some((Self::Hsl { shifts }, Kind::Color))
             }
             "uniform" => {
                 let (kind, color) = super::uniform::resolved_color(context);

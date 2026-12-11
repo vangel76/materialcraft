@@ -362,7 +362,20 @@ pub(crate) async fn cook_node<'a>(
 
     let started_ms = now_ms();
     if !node.disabled
-        && matches!(node.def.as_str(), "blend" | "gradient_map" | "normal" | "blur" | "directional_blur" | "levels" | "uniform")
+        && matches!(
+            node.def.as_str(),
+            "blend"
+                | "gradient_map"
+                | "normal"
+                | "blur"
+                | "directional_blur"
+                | "levels"
+                | "uniform"
+                | "grayscale_conversion"
+                | "channels_shuffle"
+                | "sharpen"
+                | "hsl"
+        )
         && let Some(executor) = options.blur_executor
         && let Some(definition) = definition
     {

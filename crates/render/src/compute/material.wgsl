@@ -18,6 +18,7 @@ fn unpack_words(lo: u32, hi: u32) -> vec4<f32> {
 
 fn first(i: u32) -> vec4<f32> {
     switch settings.inputs.x {
+        case 0u: { return vec4<f32>(0.0); }
         case 1u: { return vec4<f32>(vec3<f32>(bitcast<f32>(a[i])), 1.0); }
         case 3u: { return unpack_words(a[2u * i], a[2u * i + 1u]); }
         default: { return bitcast<vec4<f32>>(vec4<u32>(a[4u * i], a[4u * i + 1u], a[4u * i + 2u], a[4u * i + 3u])); }
@@ -26,6 +27,7 @@ fn first(i: u32) -> vec4<f32> {
 
 fn second(i: u32) -> vec4<f32> {
     switch settings.inputs.y {
+        case 0u: { return vec4<f32>(0.0); }
         case 1u: { return vec4<f32>(vec3<f32>(bitcast<f32>(b[i])), 1.0); }
         case 3u: { return unpack_words(b[2u * i], b[2u * i + 1u]); }
         default: { return bitcast<vec4<f32>>(vec4<u32>(b[4u * i], b[4u * i + 1u], b[4u * i + 2u], b[4u * i + 3u])); }
@@ -100,10 +102,11 @@ fn material(@builtin(global_invocation_id) id: vec3<u32>) {
         case 0u: { pixel = blend_pixel(i); }
         case 1u: { pixel = gradient_pixel(i); }
         case 2u: { pixel = normal_pixel(id.xy, i); }
-        case 3u: {
-            let code = u32(bitcast<f32>(a[i]) * 65535.0 + 0.5);
-            pixel = vec4<f32>(bitcast<f32>(b[code]));
-        }
+        case 3u: { pixel = levels_pixel(i); }
+        case 5u: { pixel = grayscale_pixel(i); }
+        case 6u: { pixel = shuffle_pixel(i); }
+        case 7u: { pixel = sharpen_pixel(id.xy, i); }
+        case 8u: { pixel = hsl_pixel(i); }
         default: { pixel = bitcast<vec4<f32>>(settings.parameters); }
     }
     let maximum = settings.size.z;

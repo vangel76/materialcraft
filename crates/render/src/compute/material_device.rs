@@ -23,6 +23,7 @@ pub(super) struct MaterialDevice {
     pipeline: wgpu::ComputePipeline,
     empty: wgpu::Buffer,
     uploads: Vec<(ImageBacking, wgpu::Buffer)>,
+    reciprocal: Option<wgpu::Buffer>,
 }
 
 pub(super) struct BufferPlane {
@@ -287,7 +288,13 @@ impl MaterialDevice {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Material blend, gradient and normal"),
             source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("material.wgsl"), include_str!("normalized_address.wgsl"), include_str!("normalized.wgsl")).into(),
+                concat!(
+                    include_str!("material.wgsl"),
+                    include_str!("material_adjust.wgsl"),
+                    include_str!("normalized_address.wgsl"),
+                    include_str!("normalized.wgsl")
+                )
+                .into(),
             ),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -298,7 +305,7 @@ impl MaterialDevice {
             compilation_options: Default::default(),
             cache: None,
         });
-        Self { pipeline, empty: buffer(device, "Unused material input", 16, Usage::STORAGE), uploads: Vec::new() }
+        Self { pipeline, empty: buffer(device, "Unused material input", 16, Usage::STORAGE), uploads: Vec::new(), reciprocal: None }
     }
 
     fn input(
@@ -455,6 +462,9 @@ impl BlurDevice {
                 ([1, 0, 0, 0], [table.width(), 0, 0, 0], (RGBA_FLOAT, b), (0, empty.clone()))
             }
             MaterialPass::Levels { table } => {
+                if size_of_val(table.as_slice()) as u64 > limits.max_buffer_size.min(limits.max_storage_buffer_binding_size) {
+                    return None;
+                }
                 let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Material levels table"),
                     contents: bytemuck::cast_slice(table),
@@ -462,6 +472,33 @@ impl BlurDevice {
                 });
                 uploaded += b.size();
                 ([3, 0, 0, 0], [0; 4], (GRAY_FLOAT, b), (0, empty.clone()))
+            }
+            MaterialPass::Grayscale { weights, flatten, matte } => {
+                ([5, u32::from(*flatten), matte.to_bits(), 0], weights.map(f32::to_bits), (0, empty.clone()), (0, empty.clone()))
+            }
+            MaterialPass::Shuffle { selectors } => {
+                let second = if let Some(input) = input(1) { load(1, input)? } else { (0, empty.clone()) };
+                ([6, 0, 0, 0], *selectors, second, (0, empty.clone()))
+            }
+            MaterialPass::Sharpen { weights: [horizontal, vertical, center], tile } => (
+                [7, u32::from(tile[0]), u32::from(tile[1]), 0],
+                [horizontal.to_bits(), vertical.to_bits(), center.to_bits(), 0],
+                (0, empty.clone()),
+                (0, empty.clone()),
+            ),
+            MaterialPass::Hsl { shifts: [hue, saturation, lightness] } => {
+                let reciprocal = material
+                    .reciprocal
+                    .get_or_insert_with(|| {
+                        let coefficients = materialcraft_nodes::function::gpu_reciprocal_coefficients();
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("HSL reciprocal coefficients"),
+                            contents: bytemuck::bytes_of(&coefficients),
+                            usage: Usage::STORAGE,
+                        })
+                    })
+                    .clone();
+                ([8, 0, 0, 0], [hue.to_bits(), saturation.to_bits(), lightness.to_bits(), 0], (0, reciprocal), (0, empty.clone()))
             }
             MaterialPass::Uniform { color } => ([4, 0, 0, 0], color.map(f32::to_bits), (0, empty.clone()), (0, empty.clone())),
             MaterialPass::Normal { intensity, directx, tile, height_alpha } => {

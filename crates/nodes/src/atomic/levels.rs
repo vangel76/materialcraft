@@ -47,10 +47,11 @@ fn levels(context: &CookContext) -> CookResult {
     Ok(vec![image.map(image.kind(), |pixel| std::array::from_fn(|c| ranges[c].map(pixel[c], clamp)))])
 }
 
-pub(super) fn gray_table(context: &CookContext<'_>) -> Vec<f32> {
-    let [range, ..] = ranges(context, true);
+pub(super) fn table(context: &CookContext<'_>, kind: Kind) -> Vec<f32> {
+    let ranges = ranges(context, kind == Kind::Gray);
     let clamp = context.b("clamp_intermediate");
-    (0..=u16::MAX).map(|level| range.map(f32::from(level) / f32::from(u16::MAX), clamp)).collect()
+    let channels = &ranges[..kind.channels()];
+    (0..=u16::MAX).flat_map(|level| channels.iter().map(move |range| range.map(f32::from(level) / f32::from(u16::MAX), clamp))).collect()
 }
 
 fn ranges(context: &CookContext<'_>, gray: bool) -> [ChannelRange; 4] {

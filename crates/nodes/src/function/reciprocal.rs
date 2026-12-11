@@ -191,6 +191,10 @@ const fn polynomials() -> [Polynomial; 128] {
 
 const POLYNOMIALS: [Polynomial; 128] = polynomials();
 
+pub fn gpu_coefficients() -> [[i32; 3]; 128] {
+    POLYNOMIALS.map(|bin| [bin.quarter_constant, bin.half_slope, bin.curvature])
+}
+
 fn factor(denominator: f32, literal_divisor: bool) -> Option<f32> {
     let bits = denominator.to_bits();
     let exponent = (bits >> 23) & 255;
