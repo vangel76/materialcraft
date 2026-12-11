@@ -424,7 +424,19 @@ pub(crate) async fn cook_node<'a>(
             if let Some(count) = options.gpu_progress {
                 count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
-            let fallback_inputs: Vec<_> = incoming.iter().map(|slot| slot.map(|(output, base)| (output.clone(), base.format))).collect();
+            let fallback_inputs: Vec<_> = sources
+                .iter()
+                .zip(&image_outputs)
+                .enumerate()
+                .map(|(index, (input, output))| {
+                    let source = match input {
+                        Some(MaterialInput::Host(image)) => NodeOutput::Image((*image).clone()),
+                        Some(MaterialInput::Device(_)) => (*output)?.clone(),
+                        None => return None,
+                    };
+                    Some((source, input_formats[index]))
+                })
+                .collect();
             let fallback_parameters = parameters.clone();
             let opacity_can_change = dynamic_blend_opacity && node.def == "blend";
             let format = base.format;
