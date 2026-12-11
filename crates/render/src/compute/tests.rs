@@ -345,19 +345,23 @@ fn repeated_post_submission_cancellation_recovers_the_same_pixels() {
 fn oversized_dispatch_declines_before_allocation_and_the_device_accepts_the_next_job() {
     use craft_gpu_device::{Preference, Request, open};
 
-    let limits = wgpu::Limits { max_storage_buffer_binding_size: 1 << 18, ..Default::default() };
-    let request = Request { limits: Some(limits), ..Default::default() };
-    let opened = open(&super::blur_device::filter_instance().unwrap(), None, &Preference::Auto, &request).unwrap();
-    let mut device = BlurDevice::from_opened(opened, true).unwrap();
     let axis = [BlurAxis { reach: 7.25, horizontal: false, tile: false }];
-    let image = |side| Image::gray(side, side, |x, y| (x ^ y) as f32 / side as f32).with_integer_sampling(true);
-    assert!(device.filter(&image(256), &axis, 65535, || false).is_none());
-    assert!(device.filter(&image(32), &axis, 65535, || false).is_some());
-    let sampling = WarpSampling { step: [-0.7, 0.3], tiling: [true, false], destination: OutputFormat::U16 };
-    let map = image(32);
-    let warp = [GrayFilter::DirectionalWarp { source: 0, map: 1, sampling }];
-    assert!(device.filters(&[&image(512), &map], &warp, &map, &|| false).is_none());
-    assert!(device.filters(&[&map, &map], &warp, &map, &|| false).is_some());
+    let image = |width, height| Image::gray(width, height, |x, y| ((x ^ y) % width) as f32 / width as f32).with_integer_sampling(true);
+    // A 256² gray plane fills the 256 KiB binding exactly
+    // A fifth storage slot admits it and declines one more row, and four slots must also fit the reduced levels
+    for (slots, admitted, declined) in [(wgpu::Limits::default().max_storage_buffers_per_shader_stage, [256, 256], [256, 257]), (4, [32, 32], [256, 256])] {
+        let limits = wgpu::Limits { max_storage_buffer_binding_size: 1 << 18, max_storage_buffers_per_shader_stage: slots, ..Default::default() };
+        let request = Request { limits: Some(limits), ..Default::default() };
+        let opened = open(&super::blur_device::filter_instance().unwrap(), None, &Preference::Auto, &request).unwrap();
+        let mut device = BlurDevice::from_opened(opened, true).unwrap();
+        assert!(device.filter(&image(declined[0], declined[1]), &axis, 65535, || false).is_none(), "{slots} storage slots");
+        assert!(device.filter(&image(admitted[0], admitted[1]), &axis, 65535, || false).is_some(), "{slots} storage slots");
+        let sampling = WarpSampling { step: [-0.7, 0.3], tiling: [true, false], destination: OutputFormat::U16 };
+        let map = image(32, 32);
+        let warp = [GrayFilter::DirectionalWarp { source: 0, map: 1, sampling }];
+        assert!(device.filters(&[&image(512, 512), &map], &warp, &map, &|| false).is_none(), "{slots} storage slots");
+        assert!(device.filters(&[&map, &map], &warp, &map, &|| false).is_some(), "{slots} storage slots");
+    }
 }
 
 #[test]

@@ -247,7 +247,10 @@ impl BlurDevice {
         let deepest = passes.iter().map(|axis| reduction_levels(*axis, [width, height])).max()?;
         let pyramid_bytes = bytes * 2 - (bytes >> deepest);
         let limits = self.opened.device.limits();
-        (pyramid_bytes <= limits.max_storage_buffer_binding_size.min(limits.max_buffer_size)
+        // A bound base keeps every buffer and binding at one plane, since the reduced levels are smaller than level zero
+        // The copying variant binds the whole pyramid
+        let largest = if self.bound_base { bytes } else { pyramid_bytes };
+        (largest <= limits.max_storage_buffer_binding_size.min(limits.max_buffer_size)
             && width.max(height).div_ceil(WORKGROUP_SIDE) <= limits.max_compute_workgroups_per_dimension)
             .then_some((bytes, pyramid_bytes))
     }
@@ -403,7 +406,8 @@ impl BlurDevice {
         }
 
         let output = if let Some(slope) = uv_slope {
-            let final_plane = buffer("Directional blur output", bytes, Usage::STORAGE | Usage::COPY_SRC);
+            // A level zero plane this job filled itself is no longer read, so the final shear writes into it
+            let final_plane = if base_owned { base } else { buffer("Directional blur output", bytes, Usage::STORAGE | Usage::COPY_SRC) };
             Self::encode_shear(
                 &mut self.shear_pipeline,
                 device,
