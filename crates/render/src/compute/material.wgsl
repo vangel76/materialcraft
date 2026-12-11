@@ -107,6 +107,7 @@ fn material(@builtin(global_invocation_id) id: vec3<u32>) {
         case 6u: { pixel = shuffle_pixel(i); }
         case 7u: { pixel = sharpen_pixel(id.xy, i); }
         case 8u: { pixel = hsl_pixel(i); }
+        case 9u: { pixel = material_warp_pixel(id.xy, i); }
         default: { pixel = bitcast<vec4<f32>>(settings.parameters); }
     }
     let maximum = settings.size.z;

@@ -516,6 +516,11 @@ impl BlurDevice {
                     .clone();
                 ([8, 0, 0, 0], [hue.to_bits(), saturation.to_bits(), lightness.to_bits(), 0], (0, reciprocal), (0, empty.clone()))
             }
+            MaterialPass::Warp { scale, tile, directional, nearest } => {
+                let gradient = load(1, input(1)?)?;
+                let repeat = u32::from(tile[0]) | (u32::from(tile[1]) << 1);
+                ([9, repeat, u32::from(*directional), u32::from(*nearest)], [scale[0].to_bits(), scale[1].to_bits(), 0, 0], gradient, (0, empty.clone()))
+            }
             MaterialPass::Uniform { color } => ([4, 0, 0, 0], color.map(f32::to_bits), (0, empty.clone()), (0, empty.clone())),
             MaterialPass::Normal { intensity, directx, tile, height_alpha } => {
                 ([2, u32::from(*directx), u32::from(*tile), u32::from(*height_alpha)], [intensity.to_bits(), 0, 0, 0], (0, empty.clone()), (0, empty.clone()))

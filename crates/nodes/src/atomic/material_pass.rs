@@ -14,6 +14,7 @@ pub enum MaterialPass {
     Shuffle { selectors: [u32; 4] },
     Sharpen { weights: [f32; 3], tile: [bool; 2] },
     Hsl { shifts: [f32; 3] },
+    Warp { scale: [f32; 2], tile: [bool; 2], directional: bool, nearest: bool },
     Uniform { color: [f32; 4] },
     Normal { intensity: f32, directx: bool, tile: bool, height_alpha: bool },
 }
@@ -78,6 +79,24 @@ impl MaterialPass {
             "hsl" if input(0).is_some() => {
                 let shifts = super::hsl::shifts(context);
                 shifts.into_iter().all(f32::is_finite).then_some((Self::Hsl { shifts }, Kind::Color))
+            }
+            "directional_warp" | "warp" if input(1)?.kind() == Kind::Gray => {
+                let kind = input(0)?.kind();
+                let tile = context.tiling_axes();
+                let directional = definition == "directional_warp";
+                let size = [context.w, context.h];
+                if !size.into_iter().all(u32::is_power_of_two) {
+                    return None;
+                }
+                let scale = if directional {
+                    super::WarpSampling::new(context.w, context.h, context.f("intensity"), context.f("angle"), tile, context.format).step
+                } else {
+                    let size = size.map(|side| side as f32);
+                    super::warp::scale(context, size, size)
+                };
+                // The GPU address calculation uses signed indices before wrapping
+                let fits_address = scale.into_iter().zip(size).all(|(step, side)| step.abs() * (side as f32) < i32::MAX as f32 * 0.5);
+                fits_address.then_some((Self::Warp { scale, tile, directional, nearest: !directional && context.b("nearest") }, kind))
             }
             "uniform" => {
                 let (kind, color) = super::uniform::resolved_color(context);

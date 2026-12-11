@@ -369,6 +369,8 @@ pub(crate) async fn cook_node<'a>(
                 | "normal"
                 | "blur"
                 | "directional_blur"
+                | "directional_warp"
+                | "warp"
                 | "levels"
                 | "uniform"
                 | "grayscale_conversion"

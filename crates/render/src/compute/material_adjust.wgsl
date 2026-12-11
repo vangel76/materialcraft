@@ -120,3 +120,44 @@ fn hsl_pixel(i: u32) -> vec4<f32> {
                             fma(abs(hue - 2.0 / 3.0), -6.0, 2.0));
     return vec4<f32>(fma(vec3<f32>(upper - lower), clamp(weights, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(lower)), input_pixel.a);
 }
+
+fn warp_levels(index: u32) -> vec4<u32> {
+    let scaled = first(index) * 65535.0;
+    let whole = vec4<u32>(scaled);
+    return whole + vec4<u32>(scaled - vec4<f32>(whole) >= vec4<f32>(0.5));
+}
+
+fn nearest_warp_coordinate(uv: f32, extent: u32, tile: bool) -> u32 {
+    let fraction = uv - trunc(uv);
+    let wrapped = min(select(fraction, fraction + 1.0, fraction < 0.0), bitcast<f32>(0x3f7fffffu));
+    let bounded = select(clamp(uv, -1.0, 2.0), wrapped, tile);
+    return u32(clamp(i32(floor(bounded * f32(extent))), 0, i32(extent) - 1));
+}
+
+fn material_warp_pixel(pos: vec2<u32>, i: u32) -> vec4<f32> {
+    let size = settings.size.xy;
+    let repeat = vec2<bool>((settings.operation.y & 1u) != 0u, (settings.operation.y & 2u) != 0u);
+    let uv = (vec2<f32>(pos) + 0.5) / vec2<f32>(size);
+    let center = bitcast<f32>(b[i]);
+    var amount = vec2<f32>(center);
+    if settings.operation.z == 0u {
+        let left = address(i32(pos.x) - 1, size.x, repeat.x);
+        let above = address(i32(pos.y) - 1, size.y, repeat.y);
+        amount = vec2<f32>(center - bitcast<f32>(b[pos.y * size.x + left]), center - bitcast<f32>(b[above * size.x + pos.x]));
+    }
+    let warped = fma(bitcast<vec2<f32>>(settings.parameters.xy), amount, uv);
+    if settings.operation.w != 0u {
+        let x = nearest_warp_coordinate(warped.x, size.x, repeat.x);
+        let y = nearest_warp_coordinate(warped.y, size.y, repeat.y);
+        return first(y * size.x + x);
+    }
+
+    let x = axis(warped.x, size.x, repeat.x);
+    let y = axis(warped.y, size.y, repeat.y);
+    let diagonal = (x.z * y.z + 128u) / 256u;
+    let bottom = y.z - diagonal;
+    let sum = warp_levels(y.x * size.x + x.x) * (256u - x.z - bottom) + warp_levels(y.x * size.x + x.y) * (x.z - diagonal)
+        + warp_levels(y.y * size.x + x.x) * bottom + warp_levels(y.y * size.x + x.y) * diagonal;
+    let code = (sum + 128u) / 256u;
+    return vec4<f32>(unorm16[code.x], unorm16[code.y], unorm16[code.z], unorm16[code.w]);
+}

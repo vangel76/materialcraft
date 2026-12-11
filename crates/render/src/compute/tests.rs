@@ -666,6 +666,63 @@ fn preview_histogram_samples_both_tones_in_periodic_images() {
 
 #[test]
 #[ignore = "requires an admitted compute adapter"]
+fn material_warps_keep_the_displacement_and_the_output_resident() {
+    use materialcraft_core::Value;
+    use materialcraft_nodes::atomic::MaterialImage;
+
+    let mut executor = NativeFilters::new(true, None);
+    let size = [64, 32];
+    let code = |n: u32| (n % 65536) as f32 / 65535.0;
+    let color = Image::generate(size[0], size[1], Kind::Color, |x, y| {
+        let v = x * 271 + y * 1189;
+        [code(v), code(2 * v), code(4 * v), code(15 * v)]
+    })
+    .with_integer_sampling(true);
+    let shader = PixelShader {
+        source: "fn evaluate_pixel(p: vec2f) -> f32 { return fract(p.x * 4.0 + p.y * 3.0); }".into(),
+        uniforms: Vec::new(),
+        images: Vec::new(),
+        grey: true,
+    };
+    let (map, _) = executor.pixel_processor(&shader, size, OutputFormat::U16, None).unwrap();
+    let host = map.download().unwrap();
+    let map = MaterialImage::new(size, Kind::Gray, map, || None);
+    let vars = BTreeMap::from([("$tiling".into(), Value::Int(1)), ("$pixelratio".into(), Value::Int(0))]);
+    executor.force = false;
+    for (name, nearest) in [("directional_warp", false), ("warp", false), ("warp", true)] {
+        let definition = find(name).unwrap();
+        let parameters = resolve_params(
+            definition,
+            &BTreeMap::from([("intensity".into(), Value::Float(11.13)), ("angle".into(), Value::Float(-0.2)), ("nearest".into(), Value::Bool(nearest))]),
+        );
+        let images = [Some(color.clone()), Some(host.clone())];
+        let context = CookContext {
+            w: size[0],
+            h: size[1],
+            seed: 0,
+            format: OutputFormat::U16,
+            tile: false,
+            inputs: &images,
+            input_formats: &[OutputFormat::U16; 2],
+            params: &parameters,
+            vars: &vars,
+            resource: &|_| None,
+        };
+        let resident = [Some(MaterialInput::Host(&color)), Some(MaterialInput::Device(&map))];
+        let (pass, kind) = MaterialPass::prepare(name, &context, &resident).unwrap();
+        let (plane, execution) = executor.material_pass(&pass, &resident, size, kind, context.format, None).unwrap();
+        assert_eq!(execution.readback_bytes, 0);
+        assert!(execution.reused_input_bytes >= 64 * 32 * 4);
+        assert!(map.ready_host().is_none());
+        let expected = output_precision::apply((definition.cook)(&context).unwrap().remove(0), context.format);
+        let actual = plane.download().unwrap();
+        let delta = actual.data().iter().zip(expected.data()).map(|(&actual, &expected)| (actual - expected).abs()).fold(0.0, f32::max);
+        assert!(delta <= 1.01 / 65535.0, "{name} nearest={nearest}: {delta}");
+    }
+}
+
+#[test]
+#[ignore = "requires an admitted compute adapter"]
 fn material_filters_keep_normalized_intermediates_on_the_device() {
     use materialcraft_core::Value;
     use materialcraft_nodes::atomic::MaterialImage;
