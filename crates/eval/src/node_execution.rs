@@ -265,7 +265,7 @@ pub(crate) async fn cook_node<'a>(
     };
     let direct_device_input = device_input.filter(|(image, _, format)| {
         let kind = if node.def == "input_grayscale" { Kind::Gray } else { Kind::Color };
-        image.kind == kind && image.size == [w, h] && *format == base.format
+        image.kind == kind && image.size == [w, h] && *format == base.format && image.format == base.format
     });
     // Reuse the graph's decoded input while retaining its storage and binding metadata.
     let input_image = input_image.map(|image| {
@@ -442,7 +442,7 @@ pub(crate) async fn cook_node<'a>(
             let format = base.format;
             let fallback_variables: BTreeMap<String, Value> =
                 ["$pixelsize", "$pixelratio", "$tiling"].into_iter().filter_map(|name| variables.get(name).map(|value| (name.into(), value.clone()))).collect();
-            let image = MaterialImage::new([w, h], kind, plane, move || {
+            let image = MaterialImage::new([w, h], kind, format, plane, move || {
                 let images = fallback_inputs
                     .iter()
                     .map(|slot| slot.as_ref().and_then(|(output, format)| output.texture(*format)).map(|(image, _)| image.clone()))
@@ -773,7 +773,7 @@ pub(crate) async fn cook_node<'a>(
                         let variables = bindings.values.clone();
                         let fixed = bindings.fixed.to_vec();
                         let assigned_integers = bindings.assigned_integers.to_vec();
-                        let image = MaterialImage::new([w, h], Kind::Gray, plane, move || {
+                        let image = MaterialImage::new([w, h], Kind::Gray, base.format, plane, move || {
                             let bindings = BoundVariables { values: &variables, fixed: &fixed, assigned_integers: &assigned_integers };
                             let context = CookContext {
                                 input_formats: &input_formats,

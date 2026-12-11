@@ -439,7 +439,7 @@ fn mixed_and_individual_grayscale_fx_map_shapes_match_cpu() {
             assert_eq!((stats.dispatches, stats.readback_bytes), (1, 0), "GPU path for {pattern}/{rotation}/{variation}");
             let ComputedImage::Device(plane) = actual else { panic!("pattern output must remain on the device") };
             let expected_bins = if pattern == 2 && rotation == 0.0 {
-                let background = MaterialImage::new([width, height], Kind::Gray, Arc::clone(&plane), || None);
+                let background = MaterialImage::new([width, height], Kind::Gray, ctx.format, Arc::clone(&plane), || None);
                 let without_host_background = CookContext { inputs: &[None], input_formats: &[ctx.format], ..ctx };
                 let (second, _, stats) = materialcraft_nodes::pattern::cook_with_executor(
                     &without_host_background,
@@ -637,7 +637,7 @@ fn pixel_filters_keep_normalized_color_and_grayscale_on_device() {
     let size = [width, height];
     let uniform = MaterialPass::Uniform { color: [0.27; 4] };
     let (plane, _) = executor.material_pass(&uniform, &[], size, Kind::Gray, OutputFormat::U16, None).unwrap();
-    let input = materialcraft_nodes::atomic::MaterialImage::new(size, Kind::Gray, plane, || None);
+    let input = materialcraft_nodes::atomic::MaterialImage::new(size, Kind::Gray, OutputFormat::U16, plane, || None);
     executor.force = false;
     let pass = MaterialPass::Sharpen { weights: [1.0, 1.0, 5.0], tile: [true; 2] };
     let (_, execution) = executor
@@ -686,7 +686,7 @@ fn material_warps_keep_the_displacement_and_the_output_resident() {
     };
     let (map, _) = executor.pixel_processor(&shader, size, OutputFormat::U16, None).unwrap();
     let host = map.download().unwrap();
-    let map = MaterialImage::new(size, Kind::Gray, map, || None);
+    let map = MaterialImage::new(size, Kind::Gray, OutputFormat::U16, map, || None);
     let vars = BTreeMap::from([("$tiling".into(), Value::Int(1)), ("$pixelratio".into(), Value::Int(0))]);
     executor.force = false;
     for (name, nearest) in [("directional_warp", false), ("warp", false), ("warp", true)] {
@@ -767,7 +767,7 @@ fn material_filters_keep_normalized_intermediates_on_the_device() {
             assert_eq!(stats.reused_input_bytes, 128 * 64 * (8 + 8 + 4));
         }
         cpu.push(expected);
-        results.push(MaterialImage::new([128, 64], kind, plane, || None));
+        results.push(MaterialImage::new([128, 64], kind, OutputFormat::U16, plane, || None));
     }
 
     let side = 32;

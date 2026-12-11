@@ -50,6 +50,7 @@ type HostFallback = Box<dyn FnOnce() -> Option<Image> + Send>;
 pub struct MaterialImage {
     pub size: [u32; 2],
     pub kind: Kind,
+    pub format: OutputFormat,
     pub plane: Arc<dyn MaterialPlane>,
     host: OnceLock<Option<Image>>,
     download_unreported: AtomicBool,
@@ -60,10 +61,17 @@ pub struct MaterialImage {
 }
 
 impl MaterialImage {
-    pub fn new(size: [u32; 2], kind: Kind, plane: Arc<dyn MaterialPlane>, fallback: impl FnOnce() -> Option<Image> + Send + 'static) -> Self {
+    pub fn new(
+        size: [u32; 2],
+        kind: Kind,
+        format: OutputFormat,
+        plane: Arc<dyn MaterialPlane>,
+        fallback: impl FnOnce() -> Option<Image> + Send + 'static,
+    ) -> Self {
         Self {
             size,
             kind,
+            format,
             plane,
             host: OnceLock::new(),
             download_unreported: AtomicBool::new(false),

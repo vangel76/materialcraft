@@ -106,7 +106,7 @@ pub(crate) fn cook_gpu_function(
         });
         Some((NodeOutput::DeviceValue(Arc::new(value)), execution))
     } else {
-        let image = MaterialImage::new(size, kind, plane, move || {
+        let image = MaterialImage::new(size, kind, base.format, plane, move || {
             let variables = resolve_variables()?;
             let variables = BoundVariables { values: &variables, fixed: &fixed, assigned_integers: &[] };
             // The pixel compiler only accepts resident value wires, not image sampling.
