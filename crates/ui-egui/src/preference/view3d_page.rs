@@ -21,7 +21,7 @@ const SAMPLE_COUNTS: [(u32, &str, &str); 4] = [(1, "1", "Low (1 spp)"), (2, "2",
 const MAX_PAN_LIMIT: f64 = 20.0;
 
 pub(super) fn page(prefs: &Prefs) -> PageSpec<'_> {
-    let view = prefs.default_view3d.clone().unwrap_or_default();
+    let view = prefs.initial_view3d();
     let samples = SAMPLE_COUNTS.iter().find(|(count, ..)| *count == view.samples).map_or("", |(_, id, _)| *id);
     let options = SAMPLE_COUNTS.iter().map(|(_, id, label)| Entry::new(*id, tr(label))).collect();
 

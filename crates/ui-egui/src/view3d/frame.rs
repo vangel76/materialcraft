@@ -613,6 +613,7 @@ mod tests {
         }
         for height in [false, true] {
             let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), crate::UiState::default());
+            app.session.view3d.displacement = true;
             app.session.graph_mut().unwrap().size = [4; 2];
             app.session.cook();
             let ctx = egui::Context::default();
@@ -684,8 +685,27 @@ mod tests {
     }
 
     #[test]
+    fn default_preview_skips_relief_until_enabled_and_restores_a_saved_choice() {
+        let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), crate::UiState::default());
+        app.session.graph_mut().unwrap().size = [4; 2];
+        app.session.cook();
+        let (scene, _) = base_scene(&mut app);
+        let relief = |app: &MaterialCraftApp| relief_key(app, &scene, &Maps::from_usages(app.session.material_maps()));
+        assert!(relief(&app).is_none());
+        app.run("view.3d", serde_json::json!({"displacement": true})).unwrap();
+        app.apply_prefs();
+        assert!(relief(&app).is_some());
+        app.run("view.3d.saveDefault", serde_json::json!({})).unwrap();
+        let mut reopened = MaterialCraftApp::headless(materialcraft_engine::sample_session(), app.ui);
+        reopened.session.graph_mut().unwrap().size = [4; 2];
+        reopened.session.cook();
+        assert!(relief(&reopened).is_some());
+    }
+
+    #[test]
     fn relief_tracks_assigned_height_while_another_graph_is_open() {
         let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), crate::UiState::default());
+        app.session.view3d.displacement = true;
         app.session.graph_mut().unwrap().size = [4; 2];
         app.session.cook();
         let (scene_key, _) = base_scene(&mut app);
@@ -702,6 +722,7 @@ mod tests {
     #[test]
     fn changing_relief_keeps_one_worker_and_discards_stale_geometry() {
         let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), crate::UiState::default());
+        app.session.view3d.displacement = true;
         app.session.cook();
         let (scene_key, base) = base_scene(&mut app);
         let maps = Maps::from_usages(app.session.material_maps());
@@ -728,6 +749,7 @@ mod tests {
     #[test]
     fn a_pending_relief_change_keeps_the_scene_of_the_displayed_frame() {
         let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), crate::UiState::default());
+        app.session.view3d.displacement = true;
         app.session.graph_mut().unwrap().size = [4; 2];
         app.session.cook();
         let (scene_key, _) = base_scene(&mut app);
@@ -756,6 +778,7 @@ mod tests {
     #[test]
     fn replacing_displayed_frames_releases_each_previous_scene() {
         let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), crate::UiState::default());
+        app.session.view3d.displacement = true;
         app.session.graph_mut().unwrap().size = [4; 2];
         app.session.cook();
         let context = egui::Context::default();
@@ -800,6 +823,7 @@ mod tests {
     #[test]
     fn a_new_relief_key_releases_the_old_displaced_scene_while_the_worker_is_busy() {
         let mut app = MaterialCraftApp::headless(materialcraft_engine::sample_session(), crate::UiState::default());
+        app.session.view3d.displacement = true;
         app.session.cook();
         let (scene_key, _) = base_scene(&mut app);
         let maps = Maps::from_usages(app.session.material_maps());

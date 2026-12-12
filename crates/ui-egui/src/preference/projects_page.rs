@@ -21,7 +21,7 @@ const LIGHT_2: &str = "projects.light2";
 const BUILT_IN: &str = "projects.builtIn";
 
 pub(super) fn page(prefs: &Prefs) -> PageSpec<'_> {
-    let view = prefs.default_view3d.clone().unwrap_or_default();
+    let view = prefs.initial_view3d();
     let environment = ENVIRONMENTS.iter().find(|(id, _)| *id == view.environment).map_or("", |(id, _)| *id);
     let environments = ENVIRONMENTS.iter().map(|(id, label)| Entry::new(*id, tr(label))).collect();
 

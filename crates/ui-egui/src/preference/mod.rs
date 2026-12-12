@@ -209,7 +209,7 @@ pub(super) fn slider(ui: &mut Ui, label: &str, value: &mut f64, range: RangeIncl
 
 /// Edits the default 3D view through `edit`. Only an actual change makes a saved default out of the built-in one.
 pub(super) fn edit_view(prefs: &mut Prefs, edit: impl FnOnce(&mut materialcraft_engine::View3d)) {
-    let mut view = prefs.default_view3d.clone().unwrap_or_default();
+    let mut view = prefs.initial_view3d();
     let before = view.clone();
     edit(&mut view);
     if view != before {

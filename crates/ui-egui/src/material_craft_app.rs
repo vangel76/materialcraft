@@ -403,13 +403,10 @@ impl MaterialCraftApp {
         }
 
         // Bound saved camera values before applying them
-        let default_view = self.ui.prefs.default_view3d.clone().map(|view| {
-            let mut view = view.sanitized();
-            view.target = self.session.camera.clamp_target(view.target);
-            view
-        });
-        if self.session.default_view3d != default_view {
-            self.session.default_view3d = default_view;
+        let mut view = self.ui.prefs.initial_view3d().sanitized();
+        view.target = self.session.camera.clamp_target(view.target);
+        if self.session.default_view3d.as_ref() != Some(&view) {
+            self.session.default_view3d = Some(view);
         }
 
         // A new `Arc` rebuilds the runtime's keymap, so only a change replaces it.
