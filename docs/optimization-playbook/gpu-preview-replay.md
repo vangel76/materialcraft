@@ -100,6 +100,74 @@ set `MATERIALCRAFT_COMPUTE=gpu` and `MC_EDITOR_REPLAY_2K=1` and run the UI libra
 test with `-- --ignored worker_publishes_matching_mixed_previews_after_edit_and_undo`.
 Its failure can print full image arrays. Keep those out of source control.
 
+## Node coverage and program reuse, 12 December 2026
+
+Compare the earlier PR revision `6816b03d` with `59eb5416`. Both build on the
+same dependency pin. This comparison measures all changes between the two
+revisions together. A program cache hit alone cannot explain the difference.
+
+Use the Windows setup above with Vulkan, an RTX 5090 (driver 617.14), the
+optimized `verify` profile, eight Rayon workers and a dynamic GPU budget.
+Run one fresh process per material and size. For these pairs explicitly set
+`view.3d` with `{"displacement":true}` and keep tessellation active. The new
+editor default is off. Check the effective setting through `session.inspect`.
+Start at 256² and switch to the target size. Set the graph seed to 17, 18 and
+19, then edit Blend opacity as above. On Bricks, follow with Warp #4 intensity
+0.065, 0.12 and 0.085. Keep the sequence intact. Inspect after each completed
+cook. The first target-size cook and inspection are excluded from the medians.
+
+Each cell reports the median of three `cookMs` readings, rounded to milliseconds.
+Ratios use the unrounded medians. Startup, UI latency and full exports are outside
+this measurement. The [78 recorded samples](../optimization/gpu-preview-418.jsonl)
+include the first target-size cook, edits, published memory, cache hits and
+output checks. The same three source files are identified under Input fingerprints.
+
+| Material | Resolution | Edit | Previous (ms) | Updated (ms) | Change |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Bricks 001 | 2K | Seed | 1,177 | **686** | 1.72× faster |
+| Bricks 001 | 2K | Warp #4 | 673 | **207** | 3.25× faster |
+| Bricks 001 | 2K | Blend #126 | 41 | 51 | 10 ms slower |
+| Bricks 001 | 4K | Seed | 4,603 | **2,218** | 2.08× faster |
+| Bricks 001 | 4K | Warp #4 | 2,418 | **477** | 5.07× faster |
+| Bricks 001 | 4K | Blend #126 | 63 | 76 | 13 ms slower |
+| Classic Brown Concrete | 2K | Seed | 1,793 | **573** | 3.13× faster |
+| Classic Brown Concrete | 2K | Blend #4 | 49 | 48 | 1 ms faster |
+| Concrete 005 | 2K | Seed | 2,716 | **1,494** | 1.82× faster |
+| Concrete 005 | 2K | Blend #153 | 312 | **110** | 2.83× faster |
+
+Across the 34 matched steps the node means, material channel means and sets of
+changed outputs agreed. No node failed. All 44 updated samples including the extra run reported
+an empty `hostImageOperations` map. Bricks at 4K with seed 18 still recorded
+1,304 compute dispatches and 27,230,272 readback bytes. A clean host-image
+count can coexist with draw-record transfers and CPU preparation.
+
+The sample digest is SHA-256 over the UTF-8 JSON pair of node means keyed by
+node ID and material means keyed by channel, with sorted keys and compact
+separators. A matching digest covers these summaries only. Keep the exact
+pixel comparisons and the outstanding normal-map failure separate.
+
+### Displacement and memory at 4K
+
+Repeat the Bricks sequence on `59eb5416` with `{"displacement":false}`.
+The seed median was 2,300 ms, Warp 355 ms and Blend 243 ms. The Blend samples
+were 243, 2,108 and 133 ms. The first edit published a zero optional cache
+allowance. The second reused 18 nodes, compared with 136 in the corresponding
+displaced run. The third again reused 136. A zero allowance also appeared
+on two seed edits with displacement enabled. Investigate driver reading age,
+available memory and cache state together before attributing a timing change
+to the viewport. The runs do not isolate the cost of mesh subdivision.
+
+NVML sampled total adapter memory at roughly 50 ms intervals. Below are the
+initial reading and highest sampled value during target-size and edit cooks.
+The adapter is shared. These numbers include other applications, omit inspection
+between edits and can miss brief peaks.
+
+| Revision | Displacement | Initial GiB | Highest sampled GiB |
+| --- | --- | ---: | ---: |
+| `6816b03d` | On | 9.56 | 17.70 |
+| `59eb5416` | On | 9.58 | 17.44 |
+| `59eb5416` | Off | 9.59 | 17.83 |
+
 ## Earlier measurements and what they changed
 
 These rows come from different stages of the work. Compare each pair within its

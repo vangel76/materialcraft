@@ -21,6 +21,8 @@ the workload, the evidence and the reason. Keep the original result available.
 | Nested graphs, `06c1ef37`, accounting, `8cb7c92c` | Release nested results after their last active reader. Count distinct published planes. Bricks still retained 135 planes and 9.02 GiB at 4K in its main preview. | A graph-local reuse table, progress message or recovery closure can extend a buffer lifetime past its last consumer. |
 | Selective retention, `6c952c0a` | Separate card images from full-resolution results. A repeated opacity edit initially reran 100 of 144 nodes because publishing the active document replaced its own dependency entry. Ignoring only an unreferenced self-copy reduced this to 8. | A real linked instance still needs invalidation. Test both a new self-copy and a changed library, plus undo, a replaced wire and a new connection. |
 | Budgeted editor, `34de3e00` | Rank optional images by avoided work per byte. Reuse private GPU buffers and upload packed inputs without expanding all samples to floats. | Test both abundant memory and forced eviction. A fast cache hit is useless if it carries stale pixels or displaces required working storage. |
+| Node coverage and program reuse, `6816b03d` to `59eb5416` | Moved more normalized blends, blur paths, transforms, Distance, scaled gradients and resource compositing to the device. Shared immutable function code, FX-Map traversal templates and pixel pipelines across cooks. The Bricks 4K Warp median fell from 2,418 to 477 ms. Blend rose from 63 to 76 ms. | [Replay the same edits](gpu-preview-replay.md#node-coverage-and-program-reuse-12-december-2026). Check nested host image work and changed output sets. Keep slower edits and cache misses in the record. |
+| Interactive 3D default, `d5df1a42` | New editor views skip mesh displacement unless a saved view requests it. Explicitly enable it to reproduce the earlier measurements. | A saved default must survive reopening. The 4K run without displacement had a zero cache allowance before a slow opacity edit. Measure cache state before blaming the view. |
 
 ## Ownership and the last reader
 
@@ -151,6 +153,48 @@ a deep traversal split across dispatches, overlapping branches sharing random dr
 and streamed unsaturated accumulation. Include empty and rectangular images. For
 shader reuse, vary constants and input identity independently of program structure.
 A reusable program cannot authorize reuse of pixels from another graph revision.
+
+## Finding remaining host work in a preview
+
+Inspect `session.inspect` after the editor publishes a cook. Read
+`previewWork.hostImageOperations` by definition, including nested graphs. A graph
+instance, a disabled node or a connected output can forward a device plane without
+dispatching its own shader. Counting every row marked `cpu` in the tree overstates
+the cost of these bridges. Cached nodes do no new image work. Look at
+`previewWork.gpuOperations`, `dispatches`, `inputUploadBytes` and `readbackBytes`
+alongside the host counts. One filter can issue several dispatches.
+
+An empty host image count does not establish zero CPU time or zero transfers.
+Host graph scheduling, input decoding, shader setup, some value expressions and
+FX-Map draw records still matter. Counted bytes cover the instrumented operations.
+Check publication, thumbnails and display transfers separately. Test normalized
+inputs and floating-point inputs independently. Keep the CPU reference for
+unsupported formats, resource limits and unavailable devices.
+
+For mixed resolutions, determine which sampler the node uses before sharing code.
+A decoded linear bitmap or SVG uses continuous weights. A stored bitmap can have
+multiple rounded intermediate levels. A Curve or Gradient Map can amplify a one-bit
+change in a resized input into a different table tap. Test both a 2 by 2 enlargement
+and a 3 to 1 box reduction across adjacent black and white stops. Include aliased
+inputs, grayscale against color, transparency with hidden RGB and odd dimensions.
+For Distance, compare equal-distance ties and wraparound with the same jump order.
+
+## Reusing compiled programs across edits
+
+Keep program storage separate from the preview image budget. The process shares
+bounded caches for function instructions (16 MiB), FX-Map traversal templates
+(8 MiB), GPU function programs (4 MiB) and pixel shader programs (2 MiB).
+These are accounting limits for retained entries. An active cook can hold an
+evicted entry until its last use. Device pipelines stay with their device.
+Alternating pixel programs can reuse up to 32 compiled pipelines per device.
+
+To test reuse, alternate two graphs and return to the first. Change seed, image
+identity and uniform values independently. Confirm that the program is reused
+where its structure permits and each execution reads the new bindings. Then
+change an embedded literal, resolved call, input format or function body and
+check the result against a fresh compilation. Include cache eviction with a live
+borrower. Retaining an image or graph through the program cache would defeat
+the last-reader release policy.
 
 ## Open regressions and coverage
 

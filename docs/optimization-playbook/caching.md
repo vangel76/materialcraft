@@ -5,6 +5,17 @@ resolution round trip. A new copy in the package registry can represent an uncha
 dependency. Verify linked instances separately. Count card reuse, full-image reuse and
 reconstruction independently. [Cache decisions and prior failure cases](gpu-preview-history.md)
 
+Before interpreting a slow second edit, check the **preceding** preview's
+`cacheBudgetBytes` and `cachePlanes`. The current allowance can recover after
+optional images have already been evicted. In the [4K opacity replay](gpu-preview-replay.md#displacement-and-memory-at-4k)
+the next edit reused only 18 nodes despite a restored allowance above 5 GiB.
+Record whether a driver reading was unavailable, stale or below the reserve
+when investigating an unexpected zero allowance.
+
+[Program reuse](gpu-preview-history.md#reusing-compiled-programs-across-edits)
+has its own budget. Test alternating programs with new uniform values and
+images. A cached shader must bind the current resources every time.
+
 ## Inventory reuse and repeated work
 
 Trace the expensive operations that repeat on edits, requests, view or context changes, launches, retries and builds. Count what gets rebuilt and why. Look for already-computed intermediate or final results, overlapping inputs, identical in-flight work, reusable compiled artifacts and places where independent consumers need the same answer. Measure the existing behavior before introducing another cache.
