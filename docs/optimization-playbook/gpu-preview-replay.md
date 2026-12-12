@@ -100,6 +100,36 @@ set `MATERIALCRAFT_COMPUTE=gpu` and `MC_EDITOR_REPLAY_2K=1` and run the UI libra
 test with `-- --ignored worker_publishes_matching_mixed_previews_after_edit_and_undo`.
 Its failure can print full image arrays. Keep those out of source control.
 
+## Before and after PR 418, 12 December 2026
+
+The dependency-only baseline `af63c629` is #400 with the same craft-libs pin
+as the GPU changes. Compare the original readings from that build with the
+latest measured engine, `59eb5416`. The later editor default in `d5df1a42`
+changes how a new view starts. Explicitly enable displacement on both sides
+to match this sequence. The 2K updated run is the same one used in the
+within-PR comparison below. No 4K run of the dependency-only baseline was
+available for this table.
+
+| Bricks 001 · 144 nodes | 1K before → updated (ms) | Speedup | 2K before → updated (ms) | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Change seed | 3,765 → **679** | 5.54× | 10,945 → **686** | 15.95× |
+| Warp #4 intensity | 1,177 → **185** | 6.37× | 4,886 → **207** | **23.62×** |
+| Blend #126 opacity | 193 → **43** | 4.52× | 791 → **51** | 15.57× |
+
+The [paired Bricks samples](../optimization/bricks-418.jsonl) include the
+initial size cook and the nine edits at each resolution. Each row pairs the
+original and updated readings for the same command. Only the three edits of
+each type contribute to its median. Speedups use unrounded medians. Reproduce
+these with the sequence below, using 1024² or 2048². The same output IDs
+changed at every step. The largest absolute difference across the six material
+channel means was 0.000000418 or less. This is a summary check. The exact
+normal-map comparison remains open.
+
+The earlier `34de3e00` run measured a 25.5× improvement for Blend at 2K.
+Keep that number tied to that revision. The best current ratio is 23.62× for
+Warp. The archived and updated samples were recorded in separate sessions,
+so small timing differences deserve a paired rerun before drawing conclusions.
+
 ## Node coverage and program reuse, 12 December 2026
 
 Compare the earlier PR revision `6816b03d` with `59eb5416`. Both build on the

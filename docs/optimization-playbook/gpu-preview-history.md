@@ -6,7 +6,7 @@ through 12 December 2026. Preserve the observed failure cases even when the impl
 changes. Append a dated result when a finding changes, with the old and new revisions,
 the workload, the evidence and the reason. Keep the original result available.
 
-[Replay and measurements](gpu-preview-replay.md) · [Control protocol](../control-protocol.md) ·
+[Before and after PR 418](gpu-preview-replay.md#before-and-after-pr-418-12-december-2026) · [Replay and measurements](gpu-preview-replay.md) · [Control protocol](../control-protocol.md) ·
 [Earlier resize and export reference](../optimization/brick-resize.md) ·
 [Earlier Windows library, export and GPU study](../optimization/windows.md)
 
